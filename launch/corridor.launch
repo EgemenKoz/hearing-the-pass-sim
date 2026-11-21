@@ -1,0 +1,63 @@
+<?xml version="1.0"?>
+<!--
+  Corridor world + Moborobo (+ the 1.5 m/s limiter).  Generate the world first
+  with scripts/make_corridor.py (or use scripts/run.sh), then
+    roslaunch moborobo_hri corridor.launch
+
+  Topics: cmd_vel (your commands) into cmd_vel_limiter, cmd_vel_limited into the
+  drive, odom, scan (lidar:=2d) or rs_points (lidar:=rs16), camera/image_raw, tf.
+  Options are the args below, e.g. gui:=false max_v:=1.2 limiter:=false.
+-->
+<launch>
+  <arg name="world"       default="$(find moborobo_hri)/worlds/corridor.world" />
+  <arg name="meta"        default="$(eval arg('world')[:-6] + '.yaml')" />
+  <arg name="gui"         default="true" />
+  <arg name="robot_x"     default="0.0" />
+  <arg name="robot_y"     default="0.0" />
+  <arg name="robot_yaw"   default="0.0" />
+  <arg name="lidar"       default="2d" />
+  <arg name="camera"      default="true" />
+  <arg name="wheel_torque" default="20" />
+  <!-- real-robot limits (cmd_vel_limiter.py); limiter:=false drives the plugin directly -->
+  <arg name="limiter"     default="true" />
+  <arg name="max_v"       default="1.5" />
+  <arg name="max_v_rev"   default="0.5" />
+  <arg name="max_w"       default="2.0" />
+  <arg name="acc_v"       default="1.0" />
+  <arg name="dec_v"       default="1.5" />
+  <arg name="acc_w"       default="3.0" />
+
+  <arg name="cmd_topic" value="$(eval 'cmd_vel_limited' if arg('limiter') else 'cmd_vel')" />
+
+  <rosparam command="load" file="$(arg meta)" ns="corridor" />
+
+  <include file="$(find gazebo_ros)/launch/empty_world.launch">
+    <arg name="world_name" value="$(arg world)" />
+    <arg name="gui"        value="$(arg gui)" />
+    <arg name="use_sim_time" value="true" />
+  </include>
+
+  <param name="robot_description"
+         command="$(find xacro)/xacro '$(find moborobo_hri)/description/robot.urdf.xacro'
+                  lidar:=$(arg lidar) camera:=$(arg camera) wheel_torque:=$(arg wheel_torque)
+                  cmd_topic:=$(arg cmd_topic)" />
+
+  <node name="spawn_moborobo" pkg="gazebo_ros" type="spawn_model" output="screen"
+        args="-param robot_description -urdf -model moborobo
+              -x $(arg robot_x) -y $(arg robot_y) -z 0.25 -Y $(arg robot_yaw)" />
+
+  <node name="robot_state_publisher" pkg="robot_state_publisher" type="robot_state_publisher" />
+
+  <!-- keeps the person's collision cylinder on the animated actor -->
+  <node name="human_body_follower" pkg="moborobo_hri" type="human_body_follower.py" />
+
+  <node if="$(arg limiter)" name="cmd_vel_limiter" pkg="moborobo_hri" type="cmd_vel_limiter.py"
+        output="screen">
+    <param name="max_v"     value="$(arg max_v)" />
+    <param name="max_v_rev" value="$(arg max_v_rev)" />
+    <param name="max_w"     value="$(arg max_w)" />
+    <param name="acc_v"     value="$(arg acc_v)" />
+    <param name="dec_v"     value="$(arg dec_v)" />
+    <param name="acc_w"     value="$(arg acc_w)" />
+  </node>
+</launch>

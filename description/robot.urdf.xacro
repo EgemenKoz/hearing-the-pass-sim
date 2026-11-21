@@ -1,0 +1,37 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="moborobo_short">
+    <!--
+      Moborobo for the HRI corridor.  Body, wheels and casters are a copy of the
+      original moborobo description (robot_core.xacro, meshes); only the
+      drive plugin and the sensor choice are parameterised here.
+
+      lidar            2d    planar gpu lidar on /scan (default, needs only gazebo_ros)
+                       rs16  RS-16 point cloud on /rs_points (needs the
+                             robosense_gazebo_plugins package built and sourced)
+                       none
+      camera           RGB camera on /camera/image_raw
+      visual           false removes the rendered shapes
+    -->
+    <xacro:arg name="visual"          default="true"/>
+    <xacro:arg name="camera"          default="true"/>
+    <xacro:arg name="lidar"           default="2d"/>
+    <xacro:arg name="lidar_v_samples" default="16"/>
+    <xacro:arg name="lidar_v_min"     default="-0.2618"/>
+    <xacro:arg name="lidar_v_max"     default="0.2618"/>
+    <xacro:arg name="lidar_max_range" default="30.0"/>
+    <xacro:arg name="cmd_topic"       default="cmd_vel"/>
+    <xacro:arg name="wheel_torque"    default="20"/>
+    <xacro:arg name="wheel_accel"     default="0"/>
+
+    <xacro:include filename="robot_core.xacro"/>
+    <xacro:include filename="controller.xacro"/>
+    <xacro:if value="$(arg camera)">
+        <xacro:include filename="camera.xacro"/>
+    </xacro:if>
+    <xacro:if value="${'$(arg lidar)' == '2d'}">
+        <xacro:include filename="laser2d.xacro"/>
+    </xacro:if>
+    <xacro:if value="${'$(arg lidar)' == 'rs16'}">
+        <xacro:include filename="rs16.xacro"/>
+    </xacro:if>
+</robot>

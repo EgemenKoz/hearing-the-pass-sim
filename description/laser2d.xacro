@@ -1,0 +1,48 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+    <!--
+      Planar 360 deg lidar publishing sensor_msgs/LaserScan on /scan (CPU ray
+      sensor: no GPU needed; it sees collision shapes, so the person is given
+      an invisible collision body that follows the animated actor).  Mounted
+      0.62 m above base_link, just over the body mesh (top at 0.57 m); the RS-16
+      sits at 0.569 m, inside the mesh top, which a planar gpu_ray would hit.  gpu_ray, so it also sees the human
+      (a Gazebo actor has visuals but no collision).  Needs only gazebo_ros.
+    -->
+    <joint name="laser_joint" type="fixed">
+        <parent link="base_link"/>
+        <child link="laser_link"/>
+        <origin xyz="0.005 0 0.62" rpy="0 0 0"/>
+    </joint>
+    <link name="laser_link">
+        <xacro:if value="$(arg visual)"><visual>
+            <geometry><cylinder radius="0.0535" length="0.04"/></geometry>
+            <origin xyz="0 0 -0.03"/>
+        </visual></xacro:if>
+        <collision>
+            <geometry><cylinder radius="0.0535" length="0.04"/></geometry>
+            <origin xyz="0 0 -0.03"/>
+        </collision>
+        <inertial>
+            <mass value="0.87"/>
+            <inertia ixx="0.001094695" ixy="0" ixz="0" iyy="0.001094695" iyz="0" izz="0.001245079"/>
+        </inertial>
+    </link>
+    <gazebo reference="laser_link">
+        <sensor type="ray" name="laser2d">
+            <visualize>false</visualize>
+            <update_rate>10</update_rate>
+            <ray>
+                <scan><horizontal>
+                    <samples>720</samples><resolution>1</resolution>
+                    <min_angle>-3.14159</min_angle><max_angle>3.14159</max_angle>
+                </horizontal></scan>
+                <range><min>0.45</min><max>$(arg lidar_max_range)</max><resolution>0.01</resolution></range>
+                <noise><type>gaussian</type><mean>0.0</mean><stddev>0.008</stddev></noise>
+            </ray>
+            <plugin name="laser2d_controller" filename="libgazebo_ros_laser.so">
+                <topicName>scan</topicName>
+                <frameName>laser_link</frameName>
+            </plugin>
+        </sensor>
+    </gazebo>
+</robot>

@@ -1,0 +1,16 @@
+width: 2.7
+length: 10.0
+behind: 1.5
+wall_height: 2.0
+wall_thickness: 0.1
+close_start: false
+close_end: false
+human:
+  mode: walking
+  x: 4.0
+  y: 0.0
+  speed: 1.0
+  delay: 0.0
+  radius: 0.25
+  height: 1.7
+  end_x: 9.5

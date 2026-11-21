@@ -1,0 +1,31 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+    <!--
+      Differential drive.  Geometry as in the original moborobo description.
+      cmd_topic        topic the plugin listens to (the launch file points it at
+                       the limiter's output when the 1.5 m/s limiter is on)
+      wheel_torque     max wheel torque (Nm); the plugin default 5 is too weak for
+                       quick acceleration to 1.5 m/s with this 20+ kg body
+      wheel_accel      wheel acceleration limit (rad/s^2, 0 = unlimited)
+    -->
+    <gazebo>
+        <plugin name="moborobo_diff_drive" filename="libgazebo_ros_diff_drive.so">
+            <leftJoint>left_wheel_joint</leftJoint>
+            <rightJoint>right_wheel_joint</rightJoint>
+            <legacyMode>false</legacyMode>
+            <robotBaseFrame>base_link</robotBaseFrame>
+            <wheelSeparation>0.380</wheelSeparation>
+            <wheelDiameter>0.2</wheelDiameter>
+            <wheelTorque>$(arg wheel_torque)</wheelTorque>
+            <wheelAcceleration>$(arg wheel_accel)</wheelAcceleration>
+            <commandTopic>$(arg cmd_topic)</commandTopic>
+            <odometryTopic>odom</odometryTopic>
+            <odometryFrame>odom</odometryFrame>
+            <odometrySource>world</odometrySource>
+            <publishOdomTF>true</publishOdomTF>
+            <publishWheelTF>false</publishWheelTF>
+            <publishWheelJointState>true</publishWheelJointState>
+            <updateRate>50</updateRate>
+        </plugin>
+    </gazebo>
+</robot>
