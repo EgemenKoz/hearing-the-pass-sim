@@ -97,7 +97,7 @@ Every event: `{"t": <ROS time s>, "trial_id": "...", "event": "<name>", ...extra
 | `safety_stop` | `reason` (`protected_zone`, `person_stale`, `person_lost`, `wall_margin`), `edge_dist` | controller |
 | `abort` | `reason` (`operator`, `joystick`, `timeout`, `no_trigger`, `request_invalid`) | controller |
 | `person_response` | `latency_s, shift_m, direction, wrong_side, slow_down` | person_model (sim only) |
-| `trial_end` | `outcome`: `completed` \| `catch_done` \| `safety_stop` \| `abort` \| `no_trigger` \| `timeout`; `valid_auto` (bool) | controller |
+| `trial_end` | `outcome`: `completed` \| `catch_done` \| `incomplete` (robot reached `stop_x` before the pass was complete, e.g. person faster than the robot) \| `safety_stop` \| `abort` \| `no_trigger` \| `timeout`; `valid_auto` (bool) | controller |
 
 ## 4. Files
 
