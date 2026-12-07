@@ -1,0 +1,104 @@
+# Hearing the Pass - stimulus manifest (format: task T3, see stimuli/README.md)
+#
+# !!! PLACEHOLDER SET !!!  The WAV files below are generated sine beeps
+# (scripts/make_placeholder_stimuli.py), NOT the recorded messages, and every word_end_s is a
+# placeholder (= where the beep stops). They exist only so the pipeline runs before the
+# recordings exist. Never run a real participant with them:
+#     python scripts/stimuli_check.py --strict      # must exit 0 before the real study
+#
+# To switch to the real recordings (stimuli/README.md):
+#   1. put the recorded WAVs next to this file (mono, 16-bit, 44.1 or 48 kHz, no PLACEHOLDER_ name)
+#   2. per entry: set file, set word_end_s to the measured value and word_end_status: measured,
+#      set placeholder: false
+#   3. set chime_file / sync_chime_file and the top-level flags below to false
+#   4. run scripts/stimuli_check.py --strict and record the manifest hash it prints
+#
+# Paths are relative to this file. Times in seconds.
+#   chime_to_message_s  chime onset -> message onset (the message file starts playing)
+#   word_end_s          message onset (= first sample of the file) -> end of the direction word
+#                       ("right"/"left"); for P = end of the utterance ("you")
+#   word_end_status     PLACEHOLDER | measured
+# The texts must match docs/INTERFACES.md section 1 exactly.
+
+version: 1
+placeholder: true                    # true while this is the placeholder set
+language: en
+
+chime_file: PLACEHOLDER_chime.wav    # the ONE non-directional chime before every message
+chime_placeholder: true
+sync_chime_file: PLACEHOLDER_sync_chime.wav   # start-of-block sync sound (video <-> log alignment)
+sync_chime_placeholder: true
+chime_to_message_s: 0.60             # same for every stimulus (design value; team to confirm)
+
+recording:                           # fill in for the real recordings (documentation only)
+  voice: null                        # e.g. "TTS <engine>/<voice>" or "speaker S1"
+  date: null
+  loudness_normalisation: null       # e.g. "RMS of the speech part -> -20 dBFS, peak <= -1 dBFS"
+  word_end_measured_by: null         # who measured word_end_s, with which tool
+
+stimuli:
+  - id: P_R
+    message: P
+    side: R
+    text: "Approaching behind you."
+    file: PLACEHOLDER_P.wav          # P_R and P_L share one file (identical text)
+    chime_file: PLACEHOLDER_chime.wav
+    chime_to_message_s: 0.60
+    word_end_s: 1.25                 # PLACEHOLDER (end of utterance)
+    word_end_status: PLACEHOLDER
+    placeholder: true
+
+  - id: P_L
+    message: P
+    side: L
+    text: "Approaching behind you."
+    file: PLACEHOLDER_P.wav
+    chime_file: PLACEHOLDER_chime.wav
+    chime_to_message_s: 0.60
+    word_end_s: 1.25                 # PLACEHOLDER (end of utterance)
+    word_end_status: PLACEHOLDER
+    placeholder: true
+
+  - id: I_R
+    message: I
+    side: R
+    text: "Passing on your right."
+    file: PLACEHOLDER_I_R.wav
+    chime_file: PLACEHOLDER_chime.wav
+    chime_to_message_s: 0.60
+    word_end_s: 1.22                 # PLACEHOLDER (end of "right")
+    word_end_status: PLACEHOLDER
+    placeholder: true
+
+  - id: I_L
+    message: I
+    side: L
+    text: "Passing on your left."
+    file: PLACEHOLDER_I_L.wav
+    chime_file: PLACEHOLDER_chime.wav
+    chime_to_message_s: 0.60
+    word_end_s: 1.18                 # PLACEHOLDER (end of "left")
+    word_end_status: PLACEHOLDER
+    placeholder: true
+
+  - id: A_R
+    message: A
+    side: R
+    text: "Please move to your left."
+    file: PLACEHOLDER_A_R.wav
+    chime_file: PLACEHOLDER_chime.wav
+    chime_to_message_s: 0.60
+    word_end_s: 1.42                 # PLACEHOLDER (end of "left")
+    word_end_status: PLACEHOLDER
+    placeholder: true
+
+  - id: A_L
+    message: A
+    side: L
+    text: "Please move to your right."
+    file: PLACEHOLDER_A_L.wav
+    chime_file: PLACEHOLDER_chime.wav
+    chime_to_message_s: 0.60
+    word_end_s: 1.47                 # PLACEHOLDER (end of "right")
+    word_end_status: PLACEHOLDER
+    placeholder: true

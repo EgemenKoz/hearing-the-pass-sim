@@ -1,0 +1,19 @@
+# Laptop / analysis machine (no ROS): feasibility sweep, schedules, stimuli check, offline SYNTHETIC
+# demo, camera tracking, analysis and the unit tests.
+#   python -m pip install -r requirements.txt
+# The robot does NOT use this file: its ROS Noetic container has Python 3.8.10 + numpy 1.17.4 +
+# PyYAML and no pandas; everything that runs there (src/hearing_pass/, the rospy scripts) needs only
+# numpy and PyYAML. Lower bounds = what the code needs; tested here with Python 3.14 and numpy 2.4,
+# pandas 2.3, matplotlib 3.10, scipy 1.17, opencv 4.10, PyYAML 6.0, pytest 8.4.
+numpy>=1.17
+PyYAML>=5.1
+pandas>=1.0           # analysis/compute_measures.py
+matplotlib>=3.1       # analysis figures (Agg backend)
+scipy>=1.4            # optional in most places; tests compare the smoother with scipy.signal
+opencv-python>=4.2    # tracking/ (calibration clicks, video reading, optional RANSAC)
+pytest>=6.0
+
+# Optional, install when needed (not required by the tests):
+#   mediapipe            tracking/track_video.py (MediaPipe Pose on the phone video)
+#   statsmodels          analysis/compute_measures.py --main-study (linear mixed model)
+#   ffmpeg (system tool) tracking/sync.py (audio track of the video); ffprobe recommended

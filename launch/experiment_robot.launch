@@ -1,0 +1,58 @@
+<?xml version="1.0"?>
+<!--
+  Real-robot study launch (MOBOROBO, Jetson Orin, ROS Noetic in the moborobo_nav container):
+  LiDAR person tracker (lidar_person_tracker.py) + pass controller (pass_controller.py, T4) with
+    person   = /person_pose from the tracker (frame base_link, RS-16 on /rslidar_points)
+    pose     = odometry (/odom, reset at trial start) + LiDAR wall correction (/hri/wall_pose,
+               robot_pose.wall_correction / wall_gain in the config)
+    audio    = aplay on the robot's USB speaker (audio.aplay_device, or audio_device:=...)
+
+  This file does NOT start roscore, the motor stack or the LiDAR driver: on the Orin those run
+  via ~/mrun.sh (laptop menu moborobo.ps1 [1] joystick + ~/mrun.sh lidar). Do NOT run
+  gmapping/move_base ([2] autonomous): move_base also publishes /cmd_vel.
+
+  Start (inside the container; robot_session.sh does the sourcing):
+    scripts/robot_session.sh launch
+    scripts/robot_session.sh launch audio_device:=plughw:CARD=Device,DEV=0
+    scripts/robot_session.sh launch set:="trigger.mode=manual"     # Wizard-of-Oz trigger
+    scripts/robot_session.sh launch person_source:=none set:="trigger.mode=manual"  # no tracker
+  Then, in a second terminal: scripts/robot_session.sh session <participant> (run_session.py).
+  Docs: docs/reference/ROBOT.md
+-->
+<launch>
+  <arg name="config"        default="$(find moborobo_hri)/config/experiment.yaml" />
+  <!-- config overrides "section.key=value ..." (same string for tracker and controller) -->
+  <arg name="set"           default="" />
+  <arg name="tracker"       default="true" />
+  <arg name="controller"    default="true" />
+  <!-- topic: LiDAR tracker on /person_pose; none: no person estimate (needs trigger.mode=manual) -->
+  <arg name="person_source" default="topic" />
+  <arg name="audio_mode"    default="aplay" />
+  <!-- empty = audio.aplay_device from the config -->
+  <arg name="audio_device"  default="" />
+  <!-- empty = tracking.cloud_topic from the config -->
+  <arg name="cloud_topic"   default="" />
+
+  <group if="$(arg tracker)">
+  <node if="$(eval arg('person_source') == 'topic')"
+        name="lidar_person_tracker" pkg="moborobo_hri" type="lidar_person_tracker.py"
+        output="screen" required="false">
+    <param name="config" value="$(arg config)" />
+    <param name="set"    value="$(arg set)" />
+    <param if="$(eval arg('cloud_topic') != '')" name="cloud_topic" value="$(arg cloud_topic)" />
+    <param name="scan_topic" value="" />
+    <param name="frame_id" value="base_link" />
+  </node>
+  </group>
+
+  <node if="$(arg controller)" name="pass_controller" pkg="moborobo_hri" type="pass_controller.py"
+        output="screen" required="false">
+    <param name="config"            value="$(arg config)" />
+    <param name="set"               value="$(arg set)" />
+    <param name="sim"               value="false" />
+    <param name="person_source"     value="$(arg person_source)" />
+    <param name="robot_pose_source" value="odom" />
+    <param name="audio_mode"        value="$(arg audio_mode)" />
+    <param if="$(eval arg('audio_device') != '')" name="audio_device" value="$(arg audio_device)" />
+  </node>
+</launch>

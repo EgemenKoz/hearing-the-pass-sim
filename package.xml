@@ -1,20 +1,32 @@
 <?xml version="1.0"?>
 <package format="2">
   <name>moborobo_hri</name>
-  <version>0.1.0</version>
-  <description>Moborobo approaching a person from behind in a straight corridor of adjustable width (Gazebo 11, ROS Noetic).</description>
+  <version>0.2.0</version>
+  <description>Hearing the Pass: a MOBOROBO overtakes a walking participant in a corridor and speaks first.
+    Gazebo rehearsal (adjustable corridor, actor or reactive kinematic person, velocity limiter) and the
+    real-robot study code (pass controller, RS-16 LiDAR person tracker, session runner) on one code path.
+    ROS Noetic, Gazebo 11.</description>
   <maintainer email="todo@example.com">TODO</maintainer>
   <license>TODO</license>
 
   <buildtool_depend>catkin</buildtool_depend>
+
+  <!-- nodes: rospy + the message / service packages they import -->
   <exec_depend>rospy</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>gazebo_msgs</exec_depend>
+  <!-- shared library src/hearing_pass (Python 3.8, numpy >= 1.17, PyYAML; no pandas on the robot) -->
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <!-- simulation only (corridor.launch / experiment_sim.launch) -->
   <exec_depend>xacro</exec_depend>
   <exec_depend>gazebo_ros</exec_depend>
   <exec_depend>gazebo_plugins</exec_depend>
   <exec_depend>robot_state_publisher</exec_depend>
-  <exec_depend>geometry_msgs</exec_depend>
-  <exec_depend>nav_msgs</exec_depend>
-  <exec_depend>gazebo_msgs</exec_depend>
-  <exec_depend>sensor_msgs</exec_depend>
-  <exec_depend>std_srvs</exec_depend>
+  <!-- real robot audio: `aplay` from alsa-utils inside the container (system package, see
+       docs/ROBOT_SETUP.md). Not declared: the robot container is set up by hand, not by rosdep. -->
 </package>

@@ -6,127 +6,149 @@
 #
 # Values marked MEASURE are placeholders the team must replace with measurements from the real
 # setup (robot, corridor, speaker). Values marked SIM-ONLY are illustrative assumptions used only
-# in simulation and synthetic demos; they are never results.
+# in simulation and synthetic demos; they are never results. Values marked TEAM DECISION are
+# design choices that docs/EXPERIMENT_PROTOCOL.md §3 shows to be infeasible as shipped: the
+# team must choose them (with the measured robot speed) before the dry run.
 #
 # Per-trial overrides (side, message, stimulus, catch) come from the schedule; any key here can
-# also be overridden for one run with --set section.key=value (scripts/run_session.py etc.).
+# also be overridden for one run with --set section.key=value (scripts/run_session.py etc.;
+# robot: launch set:="key=value ..."). Unknown keys are refused. The pass controller refuses
+# per-trial overrides of the safety envelope (safety.*, robot.v_robot_limit, dec_emergency,
+# stop_x, wall_margin_min, robot/corridor size, person.radius): change those here.
 
 setting: corridor            # corridor | outdoor (written to session.json)
 
 corridor:
   width: 1.75                # wall-to-wall (m). Real corridor, measured by the team.
   length: 10.0               # usable corridor length (m), from x = -behind to x = length - behind
-  behind: 2.5                # corridor length behind the participant's start line (m)
+  behind: 2.5                # corridor length behind the participant's start line (m): walls -2.5 .. 7.5
   start_x: 0.0               # participant start line (tape)
   goal_x: 5.0                # participant goal line (tape): the 5 m measurement section is [start_x, goal_x]
-  tape_step_x: 1.0           # cross lines every 1 m (camera calibration)
+  tape_step_x: 1.0           # cross lines every 1 m (camera calibration, person_cross events)
   tape_step_y: 0.5           # lateral ticks every 0.5 m (camera calibration)
 
 robot:
   length: 0.70               # footprint along x (m)
   width: 0.45                # footprint across (m). Team measurement 45 cm (earlier docs: 0.47)
-  start_x: -2.0              # robot centre at trial start (rest), on y = 0, facing +x
-  start_y: 0.0
-  v_robot: 0.80              # MEASURE. Cruise speed of the pass (m/s). Current robot software cap:
+  start_x: -2.0              # robot centre at trial start (rest), facing +x (odometry is reset to it)
+  start_y: 0.0               # robot centre y at trial start (m); 0 = centre line
+  v_robot: 0.80              # MEASURE / TEAM DECISION. Cruise speed of the pass (m/s). Current software cap:
                              #   kinematics max_motor_rpm 1900 -> 0.796 m/s (wheel r 0.1 m, 25:1);
                              #   Roboteq MXRPM 2000 -> 0.838 m/s. The joystick cap (0.6) does not apply
-                             #   to the pass controller. Raise only after the team measures the robot.
+                             #   to the pass controller. Measure with scripts/measure_robot_speed.py.
   v_robot_limit: 0.80        # hard ceiling enforced by pass_controller (refuses higher v_robot)
   acc_v: 0.5                 # MEASURE. Longitudinal acceleration (m/s^2)
-  dec_v: 0.8                 # MEASURE. Normal braking at the end of a trial (m/s^2)
+  dec_v: 0.8                 # MEASURE. Normal braking (end of trial, stop_x, no_trigger) (m/s^2)
   dec_emergency: 1.5         # braking used by SAFETY_STOP / ABORT (m/s^2; hardware may brake harder)
   offset: 0.50               # lateral position of the robot centre during the pass, |y| (m).
                              #   1.75 m corridor, robot 0.45 wide: wall gap = 0.875 - 0.50 - 0.225 = 0.15 m
-  shift_duration: 1.5        # minimum-jerk lateral shift 0 -> +-offset (s)
+  shift_duration: 1.5        # minimum-jerk lateral shift 0 -> +-offset (s). 1.5 s at 0.8 m/s needs more turn
+                             #   rate than max_w (follower saturates, ~6 cm off); 2.5 s tracks within 2 cm
   return_duration: 1.5       # minimum-jerk shift back to y = 0 after the pass (s)
   ahead_margin: 1.1          # pass complete when robot centre is this far ahead of the person centre (m)
-  stop_x: 6.8                # robot always stops (rear of braking) before this x (m)
-  wall_margin_min: 0.08      # refuse a configuration whose robot-wall gap at offset is below this (m)
+  stop_x: 6.8                # the robot centre comes to rest at or before this x (m); front at 7.15
+  wall_margin_min: 0.08      # refuse a configuration whose robot-wall gap at offset is below this (m);
+                             #   the controller's wall_margin safety stop uses half of it (0.04 m)
   max_w: 1.0                 # turn-rate limit used by the path follower (rad/s)
-  control_rate: 20.0         # Hz
+  control_rate: 20.0         # control loop rate of pass_controller (Hz); also the trial_##.csv row rate
 
 trigger:
   mode: auto                 # auto: the controller triggers from the person estimate (LiDAR or sim)
                              # manual: Wizard-of-Oz fallback, operator presses a key (run_session.py)
   start_trigger_x: 1.0       # robot starts when the person crosses this x (m)
-  trigger_gap: 2.0           # message when (person_x - robot_x) <= this, centre to centre along x (m)
-  shift_start: message_end   # message_end | t0 | trigger | <float s after message_onset>
+  trigger_gap: 2.0           # TEAM DECISION. Message when (person_x - robot_x) <= this, centre to centre (m)
+  shift_start: message_end   # TEAM DECISION. message_end | t0 | trigger | <float s after message onset>;
+                             #   a fixed delay after the trigger over the whole stimulus set (same path
+                             #   for P/I/A). message_end: the front zone reaches the walker first (§3)
+  max_person_x: null         # no trigger once the person estimate is at/after this x (m); null = goal_x
+                             #   (never larger). A LiDAR estimate of someone standing on the goal line reads
+                             #   a few cm short, so a value like goal_x - 0.3 is safer (team decision)
+  catch_end_margin: 0.3      # catch trial ends when the person stays within this of goal_x for 1.5 s (m)
   person_lost_timeout_s: 5.0 # WAIT_PERSON gives up after this long without a valid person (trial invalid)
-  trial_timeout_s: 40.0      # whole trial
+  trial_timeout_s: 40.0      # whole trial (s); also the runner's wait for trial_end (+ --end-margin)
 
 safety:                      # always on; the hardware e-stop is independent of this code
-  front: 0.8                 # protected zone ahead of the robot's front edge (m)
+  front: 0.8                 # TEAM DECISION. Protected zone ahead of the robot's front edge (m)
   side: 0.10                 # protected zone beyond each robot side edge (m). Narrow corridor:
                              #   with offset 0.50 a centred person (r 0.275) is 0.0 m from the robot side,
                              #   so the robot only passes if the person has moved over (see docs/EXPERIMENT_PROTOCOL.md §3)
   rear: 0.0                  # protected zone behind the rear edge (m)
-  max_person_age_s: 0.3      # stop when the person estimate is older than this
+  max_person_age_s: 0.3      # stop when the person estimate is older than this (s)
   joystick_abort: true       # F710 L1 (buttons[4]) or any of buttons[0..3] -> ABORT (operator takeover)
-  joystick_topic: /joy
+  joystick_topic: /joy       # sensor_msgs/Joy topic of the F710 gamepad
 
 person:
-  radius: 0.275              # person footprint radius (m); shoulder width ~0.55 m (team)
+  radius: 0.275              # person footprint radius (m); shoulder width ~0.55 m (team). Used by the
+                             #   controller's safety layer, the LiDAR tracker's centre estimate and B4
 
 person_sim:                  # SIM-ONLY: illustrative assumptions for rehearsal and pipeline tests
   v_h: 1.0                   # walking speed (m/s); team estimate of normal walking ~1.0 m/s
-  v_h_sd: 0.05
-  start_x: 0.0
-  start_y: 0.0
+  v_h_sd: 0.05               # SD of the per-walk walking speed (m/s; drawn by run_session --sim)
+  start_x: 0.0               # simulated person's start position (m): the start line
+  start_y: 0.0               # (m) centre line
   noise_y_sd: 0.01           # lateral sway noise (m)
-  latency_mean_s: 0.5        # response latency after message_onset
-  latency_sd_s: 0.15
-  response:                  # lateral shift after the message, per message code
-    P: {direction: random,   mean: 0.10, sd: 0.05}
+  latency_mean_s: 0.5        # response latency after message_onset (s)
+  latency_sd_s: 0.15         # SD of the latency (s)
+  response:                  # lateral shift after the message, per message code: direction rule,
+                             #   mean and SD of the shift size (m)
+    P: {direction: random,   mean: 0.10, sd: 0.05}   # no direction in the message: random side
     I: {direction: away,     mean: 0.25, sd: 0.08}   # away from the robot's pass side
     A: {direction: as_told,  mean: 0.35, sd: 0.08}   # as instructed (= away from the robot's side)
-  shift_duration_s: 1.0
-  p_wrong_side: 0.05
-  p_slow_down: 0.10
-  slow_down_factor: 0.6
+  shift_duration_s: 1.0      # duration of the simulated minimum-jerk lateral shift (s)
+  p_wrong_side: 0.05         # probability that the shift goes towards the robot's side
+  p_slow_down: 0.10          # probability that the person also slows down
+  slow_down_factor: 0.6      # speed after slowing down, fraction of v_h
 
 audio:
-  mode: log                  # log (sim default: events only) | aplay (robot) | sound_play
-  aplay_device: default      # MEASURE: e.g. plughw:CARD=Device,DEV=0 for the robot's USB speaker (aplay -L)
-  manifest: stimuli/manifest.yaml
-  volume_note: "MEASURE: set and record dB(A) at 2 m once"
+  mode: log                  # log (sim default: events only) | aplay (robot) | sound_play (not on the Orin)
+  aplay_device: default      # MEASURE: e.g. plughw:CARD=Device,DEV=0 for the robot's USB speaker (aplay -L).
+                             #   'default' is most likely NOT the USB speaker on the Orin: always set it
+                             #   (here or launch audio_device:=...) and check with robot_session.sh sound
+  manifest: stimuli/manifest.yaml   # stimuli manifest (relative to the repo root)
+  volume_note: "MEASURE: set and record dB(A) at 2 m once"   # free text, copied to session.json
 
 tracking:                    # real robot: person from the RS-16 LiDAR (scripts/lidar_person_tracker.py)
-  cloud_topic: /rslidar_points
+  cloud_topic: /rslidar_points   # sensor_msgs/PointCloud2 of the RS-16
   scan_topic: ""             # optional sensor_msgs/LaserScan instead of a point cloud (sim: /scan)
-  lidar_x: 0.0               # MEASURE: LiDAR position in base_link (m)
-  lidar_y: 0.0
-  lidar_z: 0.57
-  lidar_yaw: 0.0             # MEASURE (rad)
+  lidar_x: 0.0               # MEASURE: LiDAR optical centre in base_link = footprint centre on the floor (m)
+  lidar_y: 0.0               # MEASURE (m)
+  lidar_z: 0.57              # MEASURE: height of the optical centre above the floor (m)
+  lidar_yaw: 0.0             # MEASURE (rad, CCW +)
+  lidar_pitch: 0.0           # MEASURE if the LiDAR is visibly tilted (rad)
+  lidar_roll: 0.0            # MEASURE if the LiDAR is visibly tilted (rad)
+                             # Optional keys (not set = defaults): person_centre_method surface (near
+                             #   surface + person.radius) | offset | centroid (diagnostics only);
+                             #   person_centre_offset <m> (calibrated centroid offset; selects 'offset')
   z_min: 0.25                # keep points between these heights above the floor (m)
-  z_max: 1.60
+  z_max: 1.60                # (m)
   cluster_tol: 0.15          # Euclidean clustering distance (m)
-  min_points: 8
+  min_points: 8              # minimum points per person cluster
   max_cluster_width: 0.9     # reject clusters wider than this (m)
   wall_exclusion: 0.12       # drop points within this of a wall (m)
-  rate: 10.0
+  rate: 10.0                 # processing rate (Hz); the RS-16 runs at ~10 Hz
   wall_fit: true             # estimate robot y / yaw from the two walls (corrects odometry drift)
 
 robot_pose:
   source: odom               # sim_truth (Gazebo ground truth) | odom (odometry reset at trial start)
-  odom_topic: /odom
+  odom_topic: /odom          # nav_msgs/Odometry of the robot
   wall_correction: true      # fuse the LiDAR wall fit into y / yaw on the real robot
   wall_gain: 0.2             # complementary-filter gain per update
 
 session:
-  n_blocks: 3
-  robot_per_block: 8
-  catch_per_block: 2
-  code_show_s: 3.0
-  data_dir: data
+  n_blocks: 3                # blocks per participant
+  robot_per_block: 8         # robot walks per block (3 messages x 2 sides; 4 per cell per session)
+  catch_per_block: 2         # catch walks (robot does not move) per block
+  code_show_s: 3.0           # digit code shown on screen for this long (s)
+  data_dir: data             # session folders data/P### (relative to the repo root)
 
 analysis:
   person_source: camera      # camera (tracking/ output, preferred) | robot (LiDAR estimate in trial CSV)
-  b1_window_s: 1.5           # 1.0 / 1.5 / 2.0
-  b2_threshold_m: 0.10
-  rt_speed_threshold: 0.1    # m/s lateral speed
-  b5_window_s: 3.0
-  stop_speed: 0.2
-  stop_min_duration_s: 0.5
-  lane_half_width: 0.225     # robot lane half width for B3 (= robot.width / 2)
-  bootstrap_n: 5000
-  ci: 0.95
+  b1_window_s: 1.5           # B1 window after t0 (s): 1.0 / 1.5 / 2.0
+  b2_threshold_m: 0.10       # B2: first lateral movement of at least this size (m)
+  rt_speed_threshold: 0.1    # B6: reaction when |lateral speed| first exceeds this (m/s)
+  b5_window_s: 3.0           # B5: speed-drop window after t0 (s)
+  stop_speed: 0.2            # B5: a stop is speed below this (m/s) ...
+  stop_min_duration_s: 0.5   # ... for at least this long (s)
+  lane_half_width: 0.225     # robot lane half width for B3 (= robot.width / 2; validate warns if not)
+  bootstrap_n: 5000          # bootstrap resamples for the 95 % CIs
+  ci: 0.95                   # confidence level of the CIs
