@@ -1,4 +1,4 @@
-## Shared library `src/hearing_pass/` (LIB)
+# Shared library `src/hearing_pass/` (LIB)
 
 ROS-free code used by the pass controller, the session runner, the sim nodes, the feasibility
 sweep and the analysis. It runs on the laptop and on the robot: Python 3.8, numpy >= 1.17,

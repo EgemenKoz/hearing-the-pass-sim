@@ -1,5 +1,12 @@
 # Implementation tasks for the coding agent
 
+> **Status 2026-12-08.** T1–T9 are implemented (code + ROS-free tests: `python -m pytest -q`,
+> 599 passed, 1 xfailed). Nothing has been run in ROS / Gazebo or on the robot yet (open items:
+> `TODO.md`). Per-module documentation: `docs/reference/<ID>.md`; robot day: `docs/ROBOT_SETUP.md`.
+> The spec below is kept as written; where the implementation differs, the status line under each
+> task says what and why. The default parameters at the end are superseded by
+> `config/experiment.yaml` (real setup, protocol v8).
+
 Read `docs/EXPERIMENT_PROTOCOL.md` first. This file lists what to build so that the same code can (a) rehearse and test the experiment in Gazebo and (b) run the real pilot with MOBOROBO.
 
 ## Ground rules
@@ -20,6 +27,13 @@ T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8 → T9. T1, T2 and T7 do not
 
 ### T1. Feasibility sweep (`scripts/feasibility_sweep.py`, no ROS)
 
+**Status: done** (`tests/test_feasibility.py`, 13 tests; acceptance values reproduced: v_h 1.0 →
+10.45 s / person x 13.45 m, v_h 1.2 → 17.42 s). Differs: two grids, `--grid task` (this spec) and
+`--grid real` (the 1.75 m corridor, robot 0.45 m, person r 0.275, all from the config); the
+footprint and corridor come from the config instead of 0.47 m / 0.25 m. The kinematic person does
+not react, so a controller-faithful sweep was added in T9 (`scripts/controller_sweep.py`). Result
+for the real corridor: no feasible row (protocol §3).
+
 Kinematic model: person walks at constant `v_h` along the centre line; robot starts at rest at x = 0 when the person is `h0` ahead, accelerates at `acc_v` to `v_robot` (≤ 1.5), shifts laterally to `±offset` with a smooth profile (parameters below), message triggered at along-corridor gap `trigger_gap`, pass complete when the robot centre is `ahead_margin` ahead of the person centre.
 
 - Grid: `v_h` ∈ {0.7 … 1.4 step 0.1}, `v_robot` ∈ {1.2, 1.35, 1.5}, `trigger_gap` ∈ {1.5, 2.0, 2.5, 3.0}, `offset` ∈ {0.8, 0.95, 1.1}, corridor width ∈ {2.0, 2.7, 3.2}, `h0` ∈ {2, 3, 4}.
@@ -27,6 +41,10 @@ Kinematic model: person walks at constant `v_h` along the centre line; robot sta
 - Acceptance: with `h0`=3, `acc_v`=1.0, `v_robot`=1.5, `trigger_gap`=2.0, `ahead_margin`=1.1, `v_h`=1.0 gives pass completion ≈ 10.4 s and person x ≈ 13.4 m (±0.2); `v_h`=1.2 gives ≈ 17.4 s. Test in `tests/test_feasibility.py`.
 
 ### T2. Trial schedule generator (`scripts/make_schedule.py`, no ROS)
+
+**Status: done** (`tests/test_schedule.py`, 41 tests, IDs 1–100). As specified; also
+`--synthetic` (writes `SYNTHETIC_schedule_P###.*`) and checks that the scripts are executable in
+the git index.
 
 - Input: participant ID (int), optional `--seed` (default = ID), output folder.
 - 30 walks = 3 blocks × (8 robot + 2 catch). Over the session each of the 6 message × side cells appears exactly 4 times. Within each block every message appears 2 or 3 times and both sides appear 4 times.
@@ -37,11 +55,27 @@ Kinematic model: person walks at constant `v_h` along the centre line; robot sta
 
 ### T3. Stimuli manifest and checks (`stimuli/`, `scripts/stimuli_check.py`)
 
+**Status: done, real recordings pending** (`tests/test_stimuli.py`, 46 tests). The six
+`PLACEHOLDER_*.wav` files and placeholder `word_end_s` values are in use; `stimuli_check.py
+--strict` fails until the team records the messages and measures `word_end_s`
+(`stimuli/README.md`). Added: `word_end_status`, a sync chime for video alignment.
+
 - `stimuli/manifest.yaml`: one entry per stimulus: `id` (e.g. `I_R`), `message` (P/I/A), `side` (L/R/none), `text`, `file` (WAV, mono, 44.1 or 48 kHz), `chime_file`, `chime_to_message_s`, `word_end_s` (time from message onset to the end of the direction word, entered by the team; for P use the end of the utterance).
 - Ship placeholder WAVs (sine beeps of plausible length) clearly named `PLACEHOLDER_*.wav`, so the pipeline runs before the real recordings exist.
 - `stimuli_check.py`: verifies files exist, reads durations, checks `word_end_s` < duration, reports peak level, and warns about any placeholder still in use.
 
 ### T4. Pass controller (`scripts/pass_controller.py`, sim and robot)
+
+**Status: logic done and unit-tested; not yet run in Gazebo or on the robot**
+(`tests/test_trial_logic.py` 115 tests, `tests/test_audio.py` 18). Differs from the spec:
+`sound_play` raises a clear error (not on the Orin); the shift starts a fixed delay after the
+trigger computed over the whole stimulus set, so the path is identical for P/I/A; no trigger once
+the person is past `trigger.max_person_x` (≤ `goal_x`, outcome `no_trigger`); extra outcomes
+`incomplete` and `no_trigger`; Wizard-of-Oz `trigger.mode: manual` (`/hri/manual_trigger`);
+joystick abort; per-trial overrides of the safety envelope are refused; base_link person
+estimates are transformed with the pose at their stamp; `~person_source none` for a manual-only
+fallback. The Gazebo acceptance (10/10 runs per side, spread < 5 cm) is still open. With the
+shipped config no pass completes (protocol §3; one test is `xfail` for this reason).
 
 A ROS node that runs one trial when called by the session runner (T6). Parameters come from `config/experiment.yaml` plus per-trial overrides (side, stimulus, catch).
 
@@ -61,6 +95,12 @@ States: `IDLE → WAIT_PERSON → APPROACH → MESSAGE → PASS → CLEAR → ST
 
 ### T5. Kinematic, reactive person for simulation (`--human kinematic`)
 
+**Status: done in code; not yet run in ROS / Gazebo** (`tests/test_person_sim.py`, 41 tests;
+the logic is in the ROS-free `hearing_pass.person_sim`). The person stops at `goal_x`; the
+response values are labelled SIM-ONLY in the config. `make_corridor.py --from-config` generates
+the world and `worlds/experiment_from_config.launch`; the fallback defaults in
+`launch/experiment_sim.launch` are checked against the config by a test and at run time.
+
 The actor cannot react, so add a second person mode for rehearsal and pipeline testing.
 
 - `make_corridor.py --human kinematic`: spawn a person model (collision cylinder + simple visual, e.g. a capsule) with no actor script.
@@ -70,6 +110,13 @@ The actor cannot react, so add a second person mode for rehearsal and pipeline t
 
 ### T6. Session runner (`scripts/run_session.py`)
 
+**Status: done; tested with a fake rospy, not yet run against ROS** (`tests/test_session.py`,
+44 tests). Differs: the runner reads the controller's launch parameters (one effective config,
+audio device for the sync chime, trigger mode); a robot session refuses to start if the sync chime
+cannot be played (`--no-sync` overrides); Wizard-of-Oz keys `t`/space; `a`/Ctrl+C abort. The
+unattended 30-walk `--sim --human kinematic` acceptance in Gazebo is still open; the ROS-free
+offline equivalent (T9) runs.
+
 - Loads `schedule_P###.csv`, the config and the manifest. `--sim` mode: before each trial call `/gazebo/reset_simulation`, configure the person (actor speed cannot change at runtime; with `kinematic` set `v_h` per trial), run the pass controller, wait for the end. Robot mode: wait for E2 to press Enter before each trial, show the digit code on screen for 3 s.
 - After each walk in robot mode, prompt for: code correct (y/n), comfort (1–7), side answer (R/L/N), valid (y/n), note. In sim mode, fill these with `NA`.
 - Writes `data/P###/session.json`, `trial_##.csv` (t, robot x/y/yaw/v, person x/y, state), `events.csv` and `responses.csv`, matching the protocol §9.
@@ -77,6 +124,13 @@ The actor cannot react, so add a second person mode for rehearsal and pipeline t
 - Acceptance: a full 30-walk session runs unattended in sim (`--sim --human kinematic`) and produces all files.
 
 ### T7. Analysis (`analysis/compute_measures.py`, no ROS)
+
+**Status: done** (`tests/test_measures.py`, 32 tests). Differs: default `--exclusion-policy
+measurement` (B1 whenever t0 exists and the track covers the window, whatever the pass outcome),
+because in the 1.75 m corridor the pass outcome depends on the response; the old rule is
+`--exclusion-policy valid_flag` and is shown as a sensitivity table. Placeholder-stimulus walks are
+excluded in real sessions and flagged in synthetic ones. `--main-study` needs `statsmodels`
+(not installed here; not run).
 
 From a session folder (or many), compute per robot trial:
 
@@ -94,12 +148,24 @@ Acceptance: `tests/test_measures.py` builds synthetic trajectories with known sh
 
 ### T8. Camera tracking for the real study (`tracking/`, no ROS)
 
+**Status: done; not yet run on a real video** (`tests/test_tracking.py`, 40 tests, homography
+error < 1 cm on synthetic points). One fixed phone camera (team decision). `track_video.py` needs
+`mediapipe` and `sync.py` needs `ffmpeg`, neither installed on this laptop; see
+`tracking/README.md` for the accuracy check on tape marks.
+
 - `calibrate.py`: the user clicks the floor tape intersections (known corridor coordinates) on a frame of the tripod video; compute and save a homography (image → corridor x, y), report reprojection error in cm.
 - `track_video.py`: run MediaPipe Pose (CPU) on the video; take the midpoint of the ankles (fallback: hips projected to the floor) as the ground position; map with the homography; smooth (e.g. Savitzky–Golay or a 1D Kalman); write `person_track.csv` (video time, x, y, confidence).
 - `sync.py`: align video time to the event log using the sync chime (audio onset detection) or a manually entered offset; output the track in log time so T7 can use it.
 - Acceptance: unit test of the homography on synthetic points (error < 1 cm); a README note on how to check accuracy with a person standing on known tape marks.
 
 ### T9. Documentation and demo
+
+**Status: done** (`tests/test_integration_t9.py`, 25 tests). `README.md` ("Running the
+experiment"), `docs/ROBOT_SETUP.md`, `docs/reference/*.md`, protocol v8, `Makefile`,
+`scripts/demo_synthetic.sh` (`gazebo` mode needs ROS Noetic + Gazebo 11 and has not been run;
+`offline` mode runs without ROS via `scripts/demo_offline_session.py`, the controller logic +
+ideal robot + SIM-ONLY person) and `scripts/controller_sweep.py`. Every config key has a comment
+(checked by a test).
 
 - README section "Running the experiment" (sim rehearsal, real session, analysis) and a `Makefile` or `scripts/demo_synthetic.sh` that runs: schedule → 30-walk sim session with the kinematic person → analysis → `SYNTHETIC_pilot_summary.md` with figures.
 - Document every config parameter in `config/experiment.yaml` with comments.

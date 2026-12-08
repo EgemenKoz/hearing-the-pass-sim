@@ -1,3 +1,9 @@
 logs/
 __pycache__/
 *.pyc
+# participant data, recordings and generated outputs: never committed
+data/
+data_from_robot/
+video/
+audio/
+results/

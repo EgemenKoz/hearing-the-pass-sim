@@ -129,6 +129,11 @@ class PassControllerNode(object):
         self.audio_mode = rospy.get_param("~audio_mode", get(self.cfg, "audio.mode", "log"))
         self.audio_device = rospy.get_param("~audio_device",
                                             get(self.cfg, "audio.aplay_device", "default"))
+        if self.audio_mode == "aplay" and str(self.audio_device or "default") == "default":
+            rospy.logerr("audio: aplay device is 'default'. On the Orin that is most likely NOT "
+                         "the USB speaker (aplay can exit 0 with no sound reaching the "
+                         "participant). Set audio.aplay_device or launch audio_device:=<ALSA "
+                         "name from aplay -L> and check with robot_session.sh sound.")
         self.robot_model = rospy.get_param("~robot_model", "moborobo")
         self.person_model = rospy.get_param("~person_model", "person_kinematic")
         self.odom_timeout = float(rospy.get_param("~odom_timeout_s", 0.5))

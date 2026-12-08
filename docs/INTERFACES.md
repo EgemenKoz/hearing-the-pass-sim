@@ -45,7 +45,7 @@ the same change. Parameters live only in `config/experiment.yaml`.
 
 | module | contents |
 |---|---|
-| `config.py` | `load_config(path=None, overrides=None) -> Config` (dict subclass with `cfg.get_path("robot.v_robot")`); `parse_set_args(["robot.v_robot=1.2", ...])`; `validate(cfg)` raising `ConfigError` (e.g. robot–wall gap at offset < `wall_margin_min`, `v_robot > v_robot_limit`). Default path = repo `config/experiment.yaml`. |
+| `config.py` | `load_config(path=None, overrides=None) -> Config` (dict subclass with `cfg.get_path("robot.v_robot")`); `parse_set_args(["robot.v_robot=1.2", ...])`; `validate(cfg)` raising `ConfigError` for errors (e.g. robot–wall gap at offset < `wall_margin_min`, `v_robot > v_robot_limit`) and returning a list of warning strings (e.g. the robot not faster than `person_sim.v_h`, swept wall clearance, person must move over). Default path = repo `config/experiment.yaml`. |
 | `conventions.py` | `SIDES`, `MESSAGES`, `side_sign(side)`, `stimulus_id(msg, side)`, `message_text(msg, side)`, `b1_sign(side)` |
 | `geometry.py` | `rect_circle_distance(rx, ry, ryaw, length, width, cx, cy, r)`, `in_protected_zone(robot_pose, person_xy, cfg) -> (bool, reason)`, `corridor_clearances(cfg, person_y=0.0)` (robot–person and robot–wall gaps at the pass offset) |
 | `profiles.py` | `min_jerk(t, T)` (0→1 position, plus velocity), `lateral_ref(s_since_shift, v, shift_duration, offset, side)`, `LongitudinalProfile` (accel-limited speed profile), `PassPlan` = the pre-defined x–y path of one trial (same for every trial, mirrored for L/R). Used by T1, T4, T5. |
@@ -130,3 +130,8 @@ Analysis outputs (`analysis/compute_measures.py`): `measures_trials.csv`,
   release); otherwise it is silent, so the pass controller can own `/cmd_vel`.
 - LiDAR: RS-LiDAR-16 on `/rslidar_points` (sensor_msgs/PointCloud2, frame `rslidar`, ~10 Hz).
 - Audio: the Orin has HDMI outputs only; the study uses a USB speaker on the robot (`aplay -D`).
+- Field test 2026-12-07: with the joystick capped at 0.6 m/s the robot was measured at ~0.55 m/s.
+  At higher speed the right wheel stopped intermittently with no Roboteq fault flags (FF=0, FS=0,
+  FM=0:0; motor 25.2 V; temperatures 30 / 26 °C), consistent with an earlier diagnosis of a loose
+  connection in the right motor power path. The robot speed (`robot.v_robot`) must be re-measured
+  after the fix; no participants before (docs/EXPERIMENT_PROTOCOL.md §3.1).

@@ -1,4 +1,7 @@
-## Real robot: LiDAR tracker, robot launch, speed test, deployment (ROBOT)
+# Real robot setup: LiDAR tracker, robot launch, speed test, deployment
+
+Step by step for the real-robot day. Protocol: docs/EXPERIMENT_PROTOCOL.md (v8). Contract:
+docs/INTERFACES.md. Nothing in this repo talks to the robot unless you run the commands below.
 
 This section covers the code that runs the study on the real MOBOROBO. The robot uses the same
 pass controller, session runner and config as the Gazebo rehearsal. Only the sources change:
@@ -31,19 +34,23 @@ catkin build is needed. In the commands below, `RS` means:
 ssh -t moborobot@192.168.137.251 docker exec -it moborobo_nav bash /root/catkin_ws/src/hearing_the_pass/scripts/robot_session.sh
 ```
 
-> **Feasibility first.** This is a model estimate from `hearing_pass.kinematic_model` with the
-> current config: robot starts at x = −2, `start_trigger_x` 1.0, `trigger_gap` 2.0,
-> `ahead_margin` 1.1, `stop_x` 6.8, and message timing set to 0. With `v_robot` 0.80 m/s the
-> pass is never completed:
->
-> - for walking speeds ≥ 0.7 m/s the outcome is `no_trigger`;
-> - for 0.4–0.6 m/s it is `incomplete`.
->
-> With 1.0 m/s it only completes at 0.4 m/s walking, and with 1.2 m/s only at ≤ 0.5 m/s. A
-> normal walk (~1.0 m/s) is never overtaken in the 5 m section. The code handles this correctly:
-> it logs the outcome and the robot stops at `stop_x`. But the study design has to change before
-> pilot data can be collected. The options are a slower walking task, a higher robot speed, or a
-> longer section. Use `scripts/feasibility_sweep.py` (T1) with the measured speed.
+> **Feasibility first (docs/EXPERIMENT_PROTOCOL.md §3).** With the shipped config
+> (`v_robot` 0.80, robot start x = −2.0, `start_trigger_x` 1.0, `trigger_gap` 2.0,
+> `shift_start: message_end`, `safety.front` 0.8) the pass controller never completes a pass
+> with a usable B1, at any walking speed 0.3–1.2 m/s and any robot speed 0.6–1.5 m/s
+> (`scripts/controller_sweep.py`, model estimate). A normal walker (~1.0 m/s) is never caught
+> (outcome `no_trigger`); slower walkers are reached by the front protected zone before the
+> robot shifts (`safety_stop`). With `trigger.shift_start: trigger` only walking at ≤ 0.4–0.5 m/s
+> fits. The code handles all of this (the outcome is logged, the robot brakes and stops), but
+> the team has to choose the parameters (protocol §3.6) and re-run
+> `python scripts/controller_sweep.py --v-robot <measured>` before the dry run.
+
+> **Field facts 2026-12-07.** With the joystick capped at 0.6 m/s the robot was measured at
+> **~0.55 m/s**. At higher speed the **right wheel stopped intermittently** with no Roboteq fault
+> flags (FF=0, FS=0, FM=0:0; motor 25.2 V; temperatures 30 / 26 °C), consistent with the earlier
+> diagnosis of a loose connection in the right motor power path. Fix it first (power off; check
+> the right motor phase / hall / driver connectors), then re-measure the speed (§1.4). **No
+> participants before that.**
 
 ### 1. Once, before the study days
 
@@ -170,16 +177,22 @@ RS speed --speed 0.8 --distance 3.0 --stop step                # robot's own bra
 1. Close the corridor (1.75 m wide, ~10 m long; measurement section x = 0 → 5 m).
 2. Check the tape marks (start line, goal line, 1 m crosses, 0.5 m lateral ticks).
 3. Fix the phone camera on its tripod (tracking/, T8) and do not move it during a session.
+   The robot's front reaches x ≈ 7.15 m on the centre line at `robot.stop_x` 6.8: keep the
+   tripod (and E1) beyond that, or lower `stop_x`.
 4. Start the robot side (1.2) and run `RS check`.
 5. Terminal A: `RS launch`.
    - Optional args: `audio_device:=plughw:...` and `set:="robot.v_robot=0.75"`. Use the same
      `--set` values in run_session.
    - The tracker prints a 1 Hz line, and the controller reports that it is ready.
-6. Terminal B: `RS session <participant>` (run_session.py, T6; see docs/reference/T6.md).
+6. Schedule (once per participant, on the Orin, because the runner reads `data/P###/` there):
+   `RS shell`, then `cd /root/catkin_ws/src/hearing_the_pass && python3 scripts/make_schedule.py <participant>`
+   (the schedule is seeded by the participant ID, so it is identical to one made on the laptop;
+   check with `python3 scripts/run_session.py <participant> --dry-run`).
+7. Terminal B: `RS session <participant>` (run_session.py, T6; see docs/reference/T6.md).
    - E2 presses Enter for each walk.
    - Keys: `a` = abort.
    - Answers are entered after each walk.
-7. Data is written to `data/P###/` on the Orin. Afterwards, on the laptop, run
+8. Data is written to `data/P###/` on the Orin. Afterwards, on the laptop, run
    `scripts\deploy_to_orin.ps1 -PullData`, which copies it to `data_from_robot\<time>\`.
    Participant data must never be committed.
 

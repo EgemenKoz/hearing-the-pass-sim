@@ -25,6 +25,7 @@ catkin_install_python(PROGRAMS
   scripts/feasibility_sweep.py
   scripts/make_placeholder_stimuli.py
   scripts/demo_offline_session.py
+  scripts/controller_sweep.py
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})
 
 install(PROGRAMS
