@@ -163,8 +163,16 @@ RS speed --speed 0.8 --distance 3.0 --stop step                # robot's own bra
 1. Plug the speaker into the Orin.
 2. Run `RS check` and look for the card in the `aplay -L` list (e.g. `plughw:CARD=Device,DEV=0`).
    If `aplay` is missing from the container, install `alsa-utils` there (one-off, needs internet).
-3. Set `audio.aplay_device` in the config, or pass `audio_device:=...` to the launch.
+3. Set `audio.aplay_device` in the config (recommended: session.json, `RS check`, `RS sound` and
+   the runner all read it). The launch argument `audio_device:=...` also works, but then the
+   speaker check below must be given the same device: `AUDIO_DEVICE=<dev> RS sound`
+   (`robot_session.sh sound` plays on `$AUDIO_DEVICE`, else `audio.aplay_device`; it never sees
+   the launch argument).
 4. Play a test sound with `RS sound` (the sync chime) or `RS sound /root/catkin_ws/src/hearing_the_pass/stimuli/<file>.wav`.
+   It must come from the robot's USB speaker. A robot session refuses to start when the
+   controller plays on `default` (most likely the HDMI output on the Orin, where `aplay` exits 0
+   with no sound): `run_session.py --allow-default-device` overrides this only after you checked
+   that `default` IS the speaker (recorded in session.json).
 5. Set the volume with `alsamixer` / `amixer -c <card> sset PCM <n>%` inside the container.
 6. Measure dB(A) at 2 m once with a sound-level app, and record the value and the mixer setting
    (`audio.volume_note`, `notes.md`). Keep it fixed for all sessions.
@@ -201,10 +209,21 @@ setting for the whole session and note it in `notes.md`.
 
 - Run `RS launch set:="trigger.mode=manual"` and
   `RS session <P> --set trigger.mode=manual`.
-- E2 presses `t` or space: the first press starts the robot, the second plays the message.
-- The tracker keeps running for the safety layer.
+- Robot walk: E2 presses `t` or space: the first press starts the robot, the second plays the
+  message.
+- Catch walk: one press of `t` / space ENDS the walk (`catch_done`) when the participant stands
+  at the goal line (the runner prints this hint for catch walks). With the LiDAR person estimate
+  the catch walk also ends by itself at the goal; without one (`person_source:=none`) the press
+  is the only way, otherwise the walk runs into `trigger.trial_timeout_s` and is logged as an
+  invalid `timeout`.
+- The tracker keeps running for the safety layer and the wall fit.
 - Without any person estimate: `RS launch person_source:=none set:="trigger.mode=manual"`. In
   that case the safety layer has no person; only E3 and the joystick protect the participant.
+  The tracker still runs (for the wall fit): robot walks are refused without a recent wall fix
+  (`robot_pose.wall_correction`). If the LiDAR itself does not work:
+  `RS launch tracker:=false person_source:=none set:="trigger.mode=manual robot_pose.wall_correction=false"`
+  (odometry-only lateral pose; place the robot very carefully, a 1° heading error is ~9 cm at
+  x = 5 m).
 
 ### 3. Dry run (after any change to the robot, corridor or config)
 
@@ -230,7 +249,17 @@ with a test participant ID. Check in the logs:
 - **Software**: the safety layer stops the robot when:
   - the person is inside the protected zone (`safety.*`);
   - the person estimate is older than `max_person_age_s`;
-  - the person is lost.
+  - the person is lost;
+  - a robot corner comes within `wall_margin_min / 2` of a wall (`wall_margin`; the robot turns
+    back parallel to the walls while it brakes);
+  - the odometry is older than `~odom_timeout_s` (0.25 s; keep it above two `/odom` periods,
+    `rostopic hz /odom`) (`pose_lost`);
+  - no LiDAR wall fix arrived for `robot_pose.wall_fix_timeout_s` (`pose_unverified`). A robot
+    walk is also refused at the request without a recent wall fix.
+
+  Before the approach the robot also stops (outcome `no_trigger`, no message) when the
+  participant is past `trigger.max_person_x` (4.4 m) or has stopped at or after
+  `trigger.stopped_halt_x` (4.0 m), so a participant standing at the goal is never caught up with.
 
   In run_session, `a` or Ctrl+C aborts. `measure_robot_speed.py` stops on any joystick button,
   Ctrl+C, SIGTERM or SIGHUP: zero command, wait for rest (max 2 s), then a 0.5 s stream of zeros.
@@ -250,8 +279,13 @@ The full pipeline is in the `lidar.py` docstring.
 
 - Clouds are processed at `tracking.rate`.
 - Wall fit:
-  - It starts from a global search (yaw ±20°, any y), so it works at the pass offset and when the
-    odometry is off.
+  - It starts from a global search (yaw ± `wall_yaw_search`, any y), so it works at the pass
+    offset and when the odometry is off. `wall_yaw_search` is the pass path's largest heading
+    + 10° (at least 20°; 35° with the shipped config), so the robot's heading on the shift /
+    return is always inside it.
+  - It is published as JSON with the scan stamp (`/hri/wall_pose`); the controller applies the
+    correction against its own pose at that stamp, so the 0.1-0.2 s scan latency does not drag
+    the yaw estimate back while the robot turns.
   - Both walls are fitted as parallel lines: `y = −(o_L + o_R)/2`, which does not depend on the
     nominal width.
   - Quality is the product of four scores: point count, residual (5 cm scale), width match
@@ -264,12 +298,18 @@ The full pipeline is in the `lidar.py` docstring.
   4. the nominal pose (0, 0).
 - Person selection:
   - With a live track: the nearest candidate within 0.6 m (+1 m/s × time unmatched) of the
-    predicted position.
+    predicted position. No update (the track coasts, nothing is published, the controller stops
+    on a stale / lost person) when a second candidate is within `ambiguity_margin` (0.2 m) of
+    the best distance, or when the best candidate is more than `max_jump_away` (0.35 m) farther
+    from the robot than predicted (a switch to a bin, door frame or second person beyond the
+    participant would make the robot believe the participant is further ahead).
   - Without a track: the nearest candidate ahead of the robot within 4 m. During a trial the
     candidate must also have corridor x ≤ `start_trigger_x` + 0.5, so E1 beyond the goal is
     never acquired.
   - The track is reset at every `trial_start`, so every trial acquires the participant the same
-    way.
+    way. Between trials (controller IDLE) the track is dropped before every scan, so the
+    controller's start-placement check measures the participant on the start line (nearest
+    person-sized cluster ahead), not whatever the track was locked on.
   - The track is dropped after 1 s unmatched.
   - Only measured positions are published, never predictions.
 - Corridor rules: nobody except the participant may be between the robot and the goal. E1 stands
@@ -284,7 +324,8 @@ Tracker private params (`_name:=value`):
 - `max_range`, `self_margin`, `min_cluster_size`, `min_height_span`, `centre_method`
   (`surface` / `offset` / `centroid`), `centre_offset`, `near_percentile`,
   `gate_radius`, `gate_growth`, `max_coast_s`, `acquire_max_range`, `acquire_x_margin`,
-  `wall_q_min`, `wall_x_range`, `wall_band`, `min_wall_points`, `pose_max_age_s`.
+  `wall_q_min`, `wall_x_range`, `wall_band`, `min_wall_points`, `pose_max_age_s`,
+  `ambiguity_margin`, `max_jump_away`, `wall_yaw_search` (rad).
 
 In the sim with the 2-D laser:
 

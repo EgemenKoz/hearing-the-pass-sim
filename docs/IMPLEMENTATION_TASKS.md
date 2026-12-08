@@ -1,7 +1,7 @@
 # Implementation tasks for the coding agent
 
 > **Status 2026-12-08.** T1–T9 are implemented (code + ROS-free tests: `python -m pytest -q`,
-> 599 passed, 1 xfailed). Nothing has been run in ROS / Gazebo or on the robot yet (open items:
+> 637 passed, 1 xfailed; cross-module review fixes: `docs/sections/FINAL-FIX.md`). Nothing has been run in ROS / Gazebo or on the robot yet (open items:
 > `TODO.md`). Per-module documentation: `docs/reference/<ID>.md`; robot day: `docs/ROBOT_SETUP.md`.
 > The spec below is kept as written; where the implementation differs, the status line under each
 > task says what and why. The default parameters at the end are superseded by

@@ -47,7 +47,7 @@ def _stub_ros(params):
     rospy.loginfo = lambda fmt, *a: logs.append(fmt % a if a else fmt)
     rospy.logerr_throttle = lambda *a: None
     mods = {"rospy": rospy}
-    for pkg, names in (("geometry_msgs", ("PointStamped", "Pose2D")),
+    for pkg, names in (("geometry_msgs", ("PointStamped",)),
                        ("sensor_msgs", ("LaserScan", "PointCloud2")),
                        ("std_msgs", ("String",))):
         top, msg = types.ModuleType(pkg), types.ModuleType(pkg + ".msg")

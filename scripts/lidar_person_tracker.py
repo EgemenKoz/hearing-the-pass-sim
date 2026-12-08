@@ -9,15 +9,22 @@ Subscribes
     tracking.scan_topic   sensor_msgs/LaserScan when that is non-empty (sim: /scan)
     /hri/state            std_msgs/String JSON from the pass controller: robot [x, y, yaw, v] in
                           the corridor frame (used for the corridor x bounds and the acquisition
-                          window while a trial runs, i.e. state != IDLE; optional)
+                          window while a trial runs, i.e. state != IDLE; optional). While the
+                          controller is IDLE (or silent) the track is dropped before every scan,
+                          so the person estimate between trials is always a fresh acquisition
+                          (the nearest person-sized cluster ahead): the controller's
+                          start-placement check then measures the participant on the start line,
+                          not an object the track was locked on during the previous walk
     /hri/events           std_msgs/String JSON: the track is reset at every ``trial_start`` so
                           every trial acquires the participant the same way
 Publishes
     /person_pose          geometry_msgs/PointStamped, frame ``base_link`` (robot centre), stamp =
                           the cloud's stamp; only when a person cluster was measured in this scan
-    /hri/wall_pose        geometry_msgs/Pose2D: x = quality 0..1, y = robot lateral position (m),
-                          theta = robot yaw (rad), both in the corridor frame; only when the wall
-                          fit quality >= wall_q_min (and tracking.wall_fit is true)
+    /hri/wall_pose        std_msgs/String JSON {"stamp": scan time, "y": robot lateral position
+                          (m), "yaw": robot yaw (rad), "quality": 0..1, "width": m} in the
+                          corridor frame (hearing_pass.io_formats.wall_pose_json); the stamp lets
+                          the controller apply the correction against its pose at the scan time;
+                          only when the fit quality >= wall_q_min (and tracking.wall_fit is true)
 Prints one diagnostic line per second.
 
 Usage (inside the robot container, after ``source scripts/robot_session.sh``-style setup)::
@@ -49,11 +56,12 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 
 import rospy  # noqa: E402
-from geometry_msgs.msg import PointStamped, Pose2D  # noqa: E402
+from geometry_msgs.msg import PointStamped  # noqa: E402
 from sensor_msgs.msg import LaserScan, PointCloud2  # noqa: E402
 from std_msgs.msg import String  # noqa: E402
 
 from hearing_pass.config import load_config, parse_set_args  # noqa: E402
+from hearing_pass.io_formats import wall_pose_json  # noqa: E402
 from hearing_pass.lidar import (LidarMount, PersonTracker, TrackerParams,  # noqa: E402
                                 cloud_to_xyz, field_layout, scan_to_xyz)
 
@@ -94,13 +102,14 @@ class TrackerNode(object):
         self.scan_topic = str(_param("scan_topic", cfg.get_path("tracking.scan_topic")) or "")
         self.lock = threading.Lock()
         self.robot_pose = None          # (x, y, yaw), wall time received
+        self.idle = True                # controller IDLE / not running: re-acquire every scan
         self.last_proc_stamp = None
         self.stats = {"scans": 0, "proc": 0, "person": 0, "wall": 0, "ms": 0.0}
         self.last_res = None
         self.last_print = time.time()
 
         self.pub_person = rospy.Publisher("/person_pose", PointStamped, queue_size=5)
-        self.pub_wall = rospy.Publisher("/hri/wall_pose", Pose2D, queue_size=5)
+        self.pub_wall = rospy.Publisher("/hri/wall_pose", String, queue_size=5)
         rospy.Subscriber(str(_param("state_topic", "/hri/state")), String, self.on_state,
                          queue_size=5)
         rospy.Subscriber(str(_param("events_topic", "/hri/events")), String, self.on_event,
@@ -122,6 +131,8 @@ class TrackerNode(object):
         try:
             st = json.loads(msg.data)
             r = st.get("robot")
+            with self.lock:
+                self.idle = st.get("state") in IDLE_STATES
             if (st.get("state") in IDLE_STATES or r is None or len(r) < 3
                     or any(v is None for v in r[:3])):
                 # between trials the odometry pose is not reset yet (robot driven back by
@@ -183,7 +194,8 @@ class TrackerNode(object):
             if self.robot_pose is not None:
                 pose, t_rx = self.robot_pose
                 age = time.time() - t_rx
-            res = self.tracker.process(xyz, stamp, robot_pose=pose, robot_pose_age=age)
+            res = self.tracker.process(xyz, stamp, robot_pose=pose, robot_pose_age=age,
+                                       reacquire=self.idle)
         self.last_proc_stamp = stamp
         self.stats["proc"] += 1
         self.stats["ms"] += (time.time() - t0) * 1000.0
@@ -197,7 +209,8 @@ class TrackerNode(object):
             self.stats["person"] += 1
         w = res["wall"]
         if w is not None and w.ok and w.quality >= self.params.wall_q_min:
-            self.pub_wall.publish(Pose2D(x=float(w.quality), y=float(w.y), theta=float(w.yaw)))
+            self.pub_wall.publish(String(data=wall_pose_json(stamp, w.y, w.yaw, w.quality,
+                                                             w.width)))
             self.stats["wall"] += 1
 
     def print_diag(self, _evt):

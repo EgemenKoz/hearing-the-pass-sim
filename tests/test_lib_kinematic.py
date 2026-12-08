@@ -183,7 +183,8 @@ def test_config_default_matches_controller_safety_stop(cfg):
 def test_config_faster_robot_completes(cfg):
     # person moved over by 0.2 m (away from the robot), shift at the trigger
     c = apply_overrides(cfg, {"robot.v_robot": 1.5, "robot.v_robot_limit": 1.5,
-                              "robot.acc_v": 1.0, "trigger.shift_start": "trigger"})
+                              "robot.acc_v": 1.0, "trigger.shift_start": "trigger",
+                              "robot.shift_duration": 1.5, "robot.return_duration": 1.5})
     s = simulate_from_config(c, v_h=0.6, side="R", person_y=0.2).summary
     assert s["outcome"] == "completed", s["flags"]
     assert s["safety_stop"] is False and s["min_zone_dist"] > 0.0

@@ -12,7 +12,7 @@ PyYAML, stdlib only. It has no ROS and no pandas. Scripts add `<repo>/src` to `s
 | `geometry.py` | `rect_circle_distance` (exact, any yaw, works on arrays), `rect_corners`, `rect_wall_clearance`, `circle_wall_clearance`, `in_protected_zone(robot_pose, person_xy, cfg) -> (bool, reason)`, `protected_zone_distance`, `zone_distance` (the same zone, works on arrays), `zone_part`, `safety_zone(cfg)`, `corridor_clearances(cfg, person_y=0.0)` |
 | `profiles.py` | `min_jerk(t, T) -> (pos, vel)`, `lateral_ref(s, v, shift_duration, offset, side) -> (y, dy_ds)`, `LongitudinalProfile` (`step`, `command`, `braking_distance`, `stop_speed_limit`, closed-form `motion()`), `Motion1D`, `PassPlan` (`from_config`, `begin_shift`, `begin_return`, `ref(x) -> (y, dy_dx)`, `ref_yaw`, `phase`, `copy_mirrored`, `describe`) |
 | `kinematic_model.py` | `simulate_pass(**explicit params) -> PassResult(summary, arrays, plan, motion)`, `simulate_from_config(cfg, v_h=None, side="R", manifest_entry=None, stimuli=None, safety=True, person_stop=True, plan_only=False, **overrides)`, `message_times`, `shift_start_time`, `WALL_STOP_FRACTION` |
-| `io_formats.py` | Column lists for every file in §4 (`SCHEDULE_COLUMNS`, `TRIAL_COLUMNS`, `EVENTS_COLUMNS`, `RESPONSES_COLUMNS`, `PERSON_TRACK_LOG_COLUMNS`, `PERSON_TRACK_COLUMNS`, `COLUMNS[kind]`). Naming helpers: `participant_tag`, `session_dir(data_dir, participant, synthetic=False, create=False)`, `session_paths`, `trial_csv_name(walk_index, synthetic=False)`, `schedule_csv_name`, `events_csv_name`, `responses_csv_name`, `session_json_name`, `synthetic_name`, `is_synthetic_name`, `trial_id`, `parse_trial_id`. CSV helpers: `CsvWriter` (resume with `append=True`, flush per row), `write_csv`, `append_csv_row`, `read_csv(typed=True)`, `check_columns`. Event helpers: `make_event`, `event_to_json`, `event_from_json`, `event_csv_row`, `read_events`. JSON helpers: `write_json` (atomic), `read_json`. |
+| `io_formats.py` | Column lists for every file in §4 (`SCHEDULE_COLUMNS`, `TRIAL_COLUMNS`, `EVENTS_COLUMNS`, `RESPONSES_COLUMNS`, `PERSON_TRACK_LOG_COLUMNS`, `PERSON_TRACK_COLUMNS`, `COLUMNS[kind]`). Naming helpers: `participant_tag`, `session_dir(data_dir, participant, synthetic=False, create=False)`, `session_paths`, `trial_csv_name(walk_index, synthetic=False)`, `schedule_csv_name`, `events_csv_name`, `responses_csv_name`, `session_json_name`, `synthetic_name`, `is_synthetic_name`, `trial_id`, `parse_trial_id`. CSV helpers: `CsvWriter` (resume with `append=True`, flush per row), `write_csv`, `append_csv_row`, `read_csv(typed=True)`, `check_columns`. Event helpers: `make_event`, `event_to_json`, `event_from_json`, `event_csv_row`, `read_events`. `/hri/wall_pose` payload: `wall_pose_json(stamp, y, yaw, quality, width=None)`, `parse_wall_pose(text)` (FINAL-FIX). JSON helpers: `write_json` (atomic), `read_json`. |
 
 ### Usage
 
@@ -36,20 +36,27 @@ Validation is a separate step, so simulations can go over the robot's limits wit
 - `goal_x`, `stop_x + length/2` or the robot start lies outside `[-behind, length - behind]`;
 - `start_trigger_x` lies outside the walk;
 - the robot starts overlapping the person;
-- an option value is unknown (`trigger.mode`, `shift_start`, `audio.mode`, `robot_pose.source`, `analysis.person_source`).
+- an option value is unknown (`trigger.mode`, `shift_start`, `audio.mode`, `robot_pose.source`, `analysis.person_source`);
+- (FINAL-FIX) the swept wall clearance of the controller's own path follower
+  (`trial_logic.follower_wall_clearance`: turn rate clipped to `robot.max_w`, first-order drive
+  lag `robot.actuation_lag_s`, shift / hold / return) is below the controller's `wall_margin`
+  stop threshold `0.5 × wall_margin_min`.
 
 It returns a warning when:
 
 - a centred person is inside `safety.side` at the pass offset (expected in the 1.75 m corridor);
-- the swept wall clearance during the min-jerk shift or return is below `wall_margin_min`;
+- the swept wall clearance during the min-jerk shift or return is below `wall_margin_min`
+  (path heading geometry, and since FINAL-FIX also the follower estimate above);
 - `v_robot <= person_sim.v_h`;
 - `h0 <= trigger_gap`;
 - `analysis.lane_half_width` is not equal to `robot.width/2`.
 
-On the current `config/experiment.yaml`, `validate` passes with 3 warnings:
+On the current `config/experiment.yaml` (FINAL-FIX: shift / return 2.5 s), `validate` passes
+with 3 warnings:
 
 - a centred person is 0.000 m from the robot side, so they must move over by 0.10 m;
-- the swept wall gap is 0.079 m, below 0.080 m;
+- the follower estimate with the 0.2 s actuation lag gives 0.078 m, below 0.080 m (0.106 m
+  without lag; the geometric swept gap is 0.117 m);
 - `v_robot` 0.80 is not above `person_sim.v_h` 1.00.
 
 ### Kinematic model
@@ -180,8 +187,9 @@ and `experiment_config`.
 
 11. `validate` also checks a swept wall clearance: the rectangle follows the path heading during
    the min-jerk shift and return. This is only a warning, because the contract only defines the
-   static gap at the offset. The current config (v 0.8, shift 1.5 s, i.e. a 1.2 m shift) gives
-   0.079 m against a 0.08 m margin.
+   static gap at the offset. The config at that time (v 0.8, shift 1.5 s, i.e. a 1.2 m shift) gave
+   0.079 m against a 0.08 m margin. FINAL-FIX lengthened both durations to 2.5 s and added the
+   follower-based check (error below half the margin), see docs/sections/FINAL-FIX.md.
 
 **Config loading**
 

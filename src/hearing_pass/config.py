@@ -236,7 +236,7 @@ _REQUIRED_NUMBERS = [
     ("robot.acc_v", True), ("robot.dec_v", True), ("robot.dec_emergency", True),
     ("robot.offset", True), ("robot.shift_duration", True), ("robot.return_duration", True),
     ("robot.ahead_margin", True), ("robot.stop_x", None), ("robot.wall_margin_min", False),
-    ("robot.max_w", True), ("robot.control_rate", True),
+    ("robot.max_w", True), ("robot.control_rate", True), ("robot.actuation_lag_s", False),
     ("trigger.start_trigger_x", None), ("trigger.trigger_gap", True),
     ("trigger.person_lost_timeout_s", True), ("trigger.trial_timeout_s", True),
     ("safety.front", False), ("safety.side", False), ("safety.rear", False),
@@ -399,6 +399,28 @@ def validate(cfg, allow_over_limit: bool = False):
                         "return (heading swing; static gap at offset %.3f m) < robot.wall_margin_min "
                         "%.3f: consider a longer robot.shift_duration / return_duration or a smaller "
                         "offset" % (swept, wall_gap, num("robot.wall_margin_min")))
+    # the controller's own path follower (turn rate clipped to max_w) with the drive's actuation
+    # lag (MODEL ESTIMATE): below the controller's wall_margin stop threshold every pass would end
+    # in a wall_margin safety stop (or wall contact) -> refused; below wall_margin_min -> warning
+    from .trial_logic import WALL_STOP_FRACTION, follower_wall_clearance  # local: circular
+    lag = get(cfg, "robot.actuation_lag_s", 0.0)
+    lag = float(lag) if _is_number(lag) and lag > 0 else 0.0
+    tracked = follower_wall_clearance(cfg, lag_s=lag)
+    margin = num("robot.wall_margin_min")
+    sharp = ("with the path follower (robot.max_w %.2f rad/s) and robot.actuation_lag_s %.2f s "
+             "the robot corners come within %.3f m of a wall during the shift / return (static "
+             "gap at offset %.3f m; MODEL ESTIMATE)" % (num("robot.max_w"), lag, tracked,
+                                                         wall_gap))
+    fix = ("lengthen robot.shift_duration and robot.return_duration (the path length is "
+           "robot.v_robot x duration: a slower robot needs longer durations) or reduce "
+           "robot.offset")
+    if tracked < WALL_STOP_FRACTION * margin:
+        raise ConfigError("invalid config:\n  - the pass path is too sharp for the robot: %s, "
+                          "below the controller's wall_margin stop at %.3f m (%.2f x "
+                          "robot.wall_margin_min): %s" % (sharp, WALL_STOP_FRACTION * margin,
+                                                          WALL_STOP_FRACTION, fix))
+    if tracked < margin:
+        warnings.append("%s < robot.wall_margin_min %.3f: %s" % (sharp, margin, fix))
     v_h = get(cfg, "person_sim.v_h", None)
     if _is_number(v_h) and v <= v_h:
         warnings.append("robot.v_robot %.2f <= person_sim.v_h %.2f: a person walking at that speed "

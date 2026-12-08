@@ -45,7 +45,7 @@ the same change. Parameters live only in `config/experiment.yaml`.
 
 | module | contents |
 |---|---|
-| `config.py` | `load_config(path=None, overrides=None) -> Config` (dict subclass with `cfg.get_path("robot.v_robot")`); `parse_set_args(["robot.v_robot=1.2", ...])`; `validate(cfg)` raising `ConfigError` for errors (e.g. robot–wall gap at offset < `wall_margin_min`, `v_robot > v_robot_limit`) and returning a list of warning strings (e.g. the robot not faster than `person_sim.v_h`, swept wall clearance, person must move over). Default path = repo `config/experiment.yaml`. |
+| `config.py` | `load_config(path=None, overrides=None) -> Config` (dict subclass with `cfg.get_path("robot.v_robot")`); `parse_set_args(["robot.v_robot=1.2", ...])`; `validate(cfg)` raising `ConfigError` for errors (e.g. robot–wall gap at offset < `wall_margin_min`, `v_robot > v_robot_limit`) and returning a list of warning strings (e.g. the robot not faster than `person_sim.v_h`, swept wall clearance, person must move over); the swept clearance of the controller's path follower with `robot.max_w` and `robot.actuation_lag_s` is an error below half of `wall_margin_min`. Default path = repo `config/experiment.yaml`. |
 | `conventions.py` | `SIDES`, `MESSAGES`, `side_sign(side)`, `stimulus_id(msg, side)`, `message_text(msg, side)`, `b1_sign(side)` |
 | `geometry.py` | `rect_circle_distance(rx, ry, ryaw, length, width, cx, cy, r)`, `in_protected_zone(robot_pose, person_xy, cfg) -> (bool, reason)`, `corridor_clearances(cfg, person_y=0.0)` (robot–person and robot–wall gaps at the pass offset) |
 | `profiles.py` | `min_jerk(t, T)` (0→1 position, plus velocity), `lateral_ref(s_since_shift, v, shift_duration, offset, side)`, `LongitudinalProfile` (accel-limited speed profile), `PassPlan` = the pre-defined x–y path of one trial (same for every trial, mirrored for L/R). Used by T1, T4, T5. |
@@ -61,12 +61,12 @@ the same change. Parameters live only in `config/experiment.yaml`.
 | topic | type | direction | content |
 |---|---|---|---|
 | `/hri/trial_request` | std_msgs/String (JSON) | runner → controller | `{"trial_id": "P003_B1_T04", "participant": 3, "block": 1, "trial": 4, "walk_index": 4, "type": "robot"\|"catch", "message": "P\|I\|A", "side": "L\|R", "stimulus_id": "I_R", "code": "4719", "out_dir": "/abs/path/data/P003", "repeat_of": null, "overrides": {"robot.v_robot": 0.8}}` |
-| `/hri/abort` | std_msgs/String | anyone → controller | reason text; controller → ABORT |
+| `/hri/abort` | std_msgs/String | anyone → controller | reason text; controller → ABORT. `timeout` (the runner's own trial timeout) is logged as abort reason `timeout` and ends with outcome `timeout`; any other text as reason `operator` with the text as `detail` |
 | `/hri/manual_trigger` | std_msgs/Empty | runner → controller | Wizard-of-Oz trigger (`trigger.mode: manual`): first = robot start, second = message |
 | `/hri/events` | std_msgs/String (JSON) | controller, person_model, runner → all | §3.1 |
 | `/hri/state` | std_msgs/String (JSON) | controller, 10 Hz | `{"state":..., "trial_id":..., "robot":[x,y,yaw,v], "person":[x,y,age]}` |
 | `/person_pose` | geometry_msgs/PointStamped | tracker / person_model → controller | person centre. `header.frame_id` = `corridor` (sim, x/y in the corridor frame) or `base_link` (LiDAR tracker, relative to the robot; the controller transforms it with its robot pose). `header.stamp` = measurement time (used for the 0.3 s age check). |
-| `/hri/wall_pose` | geometry_msgs/Pose2D | tracker → controller | robot centre lateral position `y` and yaw `theta` in the corridor frame from the wall fit; `x` = quality 0..1. Only published when a fit is good. |
+| `/hri/wall_pose` | std_msgs/String (JSON) | tracker → controller | LiDAR wall fit of one scan: `{"stamp": <scan time s>, "y": <robot centre y m>, "yaw": <robot yaw rad>, "quality": 0..1, "width": <measured corridor width m or null>}` in the corridor frame (`io_formats.wall_pose_json`). Only published when a fit is good. The controller applies `robot_pose.wall_gain × (fit − its pose at stamp)` (latency compensation); with `robot_pose.wall_correction` it refuses a robot trial without a fix in the last `robot_pose.wall_fix_timeout_s` and safety-stops (`pose_unverified`) when none arrives for that long while the robot moves. |
 | `/cmd_vel` | geometry_msgs/Twist | controller → robot | real robot: `kinematics_node`; sim: `cmd_vel_limiter` |
 | `/odom` | nav_msgs/Odometry | robot → controller | real robot: `inverse_kinematics_node` (frame odom → base_link) |
 | `/gazebo/model_states` | gazebo_msgs/ModelStates | sim | ground truth (`moborobo`, `human`, `person_kinematic`) |
@@ -94,10 +94,16 @@ Every event: `{"t": <ROS time s>, "trial_id": "...", "event": "<name>", ...extra
 | `pass_complete` | `person_x, robot_x` | controller |
 | `clear` | – | controller |
 | `stop` | `robot_x` | controller |
-| `safety_stop` | `reason` (`protected_zone`, `person_stale`, `person_lost`, `wall_margin`), `edge_dist` | controller |
-| `abort` | `reason` (`operator`, `joystick`, `timeout`, `no_trigger`, `request_invalid`) | controller |
+| `safety_stop` | `reason` (`protected_zone`, `person_stale`, `person_lost`, `wall_margin`, `pose_lost` (no robot pose / odometry older than `~odom_timeout_s`), `pose_unverified` (no LiDAR wall fix for `robot_pose.wall_fix_timeout_s`)), `edge_dist` | controller |
+| `abort` | `reason` (`operator`, `joystick`, `timeout`, `request_invalid`, `controller_error` (exception in the control loop)), optional `detail` | controller |
+| `audio_error` | `reason, file` (playback failed; the trial is marked invalid, nominal audio times are used) | controller |
 | `person_response` | `latency_s, shift_m, direction, wrong_side, slow_down` | person_model (sim only) |
-| `trial_end` | `outcome`: `completed` \| `catch_done` \| `incomplete` (robot reached `stop_x` before the pass was complete, e.g. person faster than the robot) \| `safety_stop` \| `abort` \| `no_trigger` \| `timeout`; `valid_auto` (bool) | controller |
+| `trial_end` | `outcome`: `completed` \| `catch_done` \| `incomplete` (robot reached `stop_x` before the pass was complete, e.g. person faster than the robot) \| `safety_stop` \| `abort` \| `no_trigger` \| `timeout`; `valid_auto` (bool); `invalid_reasons`; robot trials also `return_complete`, `min_edge_dist`; with wall-fix monitoring `wall_fixes` `{n, last_correction [dy, dyaw], max_abs_dy, max_abs_dyaw}` | controller |
+
+`no_trigger` is an outcome only, never an abort reason: a walk-over (`trigger.max_person_x`,
+`trigger.stopped_halt_x`) or a person faster than the robot ends through STOP without an `abort`
+event; a controller timeout before the trigger is `abort{reason: timeout}` +
+`trial_end{outcome: no_trigger}`.
 
 ## 4. Files
 

@@ -867,8 +867,11 @@ def check_speed_limit(cfg) -> None:
     if v > lim + 1e-12:
         raise SessionError(
             "robot.v_robot %.3f > robot.v_robot_limit %.3f: the pass controller refuses such a "
-            "request (abort request_invalid). For a faster simulated robot raise the limit too, "
-            "e.g. --set robot.v_robot=%.2f --set robot.v_robot_limit=%.2f" % (v, lim, v, v))
+            "request (abort request_invalid). The limit is part of the controller's safety "
+            "envelope and cannot be raised per trial: for a faster simulated robot raise it on "
+            "the CONTROLLER launch (set:=\"robot.v_robot_limit=%.2f\", or make_corridor.py / "
+            "run.sh --set robot.v_robot_limit=%.2f), then --set robot.v_robot=%.2f here"
+            % (v, lim, v, v, v))
 
 
 # --------------------------------------------------------------------------- controller settings
@@ -899,14 +902,19 @@ def resolve_controller_settings(params, request_overrides=None, runner_cfg=None)
     ``~audio_mode`` / ``~audio_device`` (defaults: its config's ``audio.mode`` /
     ``audio.aplay_device``; request overrides of audio.* do not change its player).
 
+    The controller's per-trial refusal rules (``trial_logic.trial_config``: request overrides of
+    the safety envelope ``PROTECTED_KEYS`` / ``safety.*`` unless its ``allow_safety_overrides``
+    param is true, ``robot.v_robot`` against its BASE ``robot.v_robot_limit``) are applied here
+    too, so a session in which the controller would refuse every walk never starts.
+
     Returns a dict: ``known`` (False when ``params`` is None: then ``config`` is ``runner_cfg``),
     ``config`` (the effective per-trial base config, with ``audio.mode`` / ``audio.aplay_device``
     set to the controller's real player), ``audio_mode``, ``audio_device``, ``launch_set``
     (dict), ``config_path``, ``params`` (JSON-safe copy), ``notes`` (list of strings).
     Raises SessionError when the controller's config cannot be loaded or would refuse every trial.
     """
-    from .config import (ConfigError, apply_overrides, get, load_config, parse_set_args,
-                         validate)
+    from .config import ConfigError, get, load_config, parse_set_args
+    from .trial_logic import trial_config
     notes = []
     if params is None:
         if runner_cfg is None:
@@ -922,10 +930,20 @@ def resolve_controller_settings(params, request_overrides=None, runner_cfg=None)
     try:
         launch_set = parse_set_args(set_list(params.get("set")))
         base = load_config(path, overrides=launch_set)
-        eff = apply_overrides(base, request_overrides or {}) if request_overrides else base.copy()
+        check_speed_limit(base)
+        allow = params.get("allow_safety_overrides", False)
+        allow = allow if isinstance(allow, bool) else str(allow).strip().lower() in (
+            "1", "true", "yes")
+        eff, problems, _ = trial_config(base, request_overrides or {}, allow)
+        if problems:
+            raise SessionError(
+                "the pass controller (config %s, launch set %r) would refuse every trial "
+                "request of this session (abort request_invalid):\n  - %s\nSettings of the "
+                "safety envelope (robot.v_robot_limit, safety.*, robot.stop_x, start_x, dec_v, "
+                "...) must be set on the controller launch (set:=\"key=value\"), not with "
+                "run_session.py --set." % (path or "default", params.get("set"),
+                                          "\n  - ".join(problems)))
         eff.path = getattr(base, "path", path)
-        validate(eff)
-        check_speed_limit(eff)
     except ConfigError as exc:
         raise SessionError("the pass controller's config (%s, launch set %r) plus this runner's "
                            "overrides is not usable; every trial would be refused: %s"
@@ -947,6 +965,33 @@ def resolve_controller_settings(params, request_overrides=None, runner_cfg=None)
     return {"known": True, "config": eff, "audio_mode": str(mode), "audio_device": str(dev),
             "launch_set": dict(launch_set), "config_path": eff.path, "params": safe,
             "notes": notes}
+
+
+def manual_key_hint(walk, manual) -> str:
+    """Key hint printed while a walk runs (Wizard-of-Oz, ``trigger.mode: manual``). Catch walk:
+    one press ends it (``catch_done``); without a person estimate (person_source none) that is
+    the ONLY way it ends before the trial timeout (then outcome ``timeout``, invalid)."""
+    if not manual:
+        return ""
+    if str(walk.get("type")) == "catch":
+        return ("; t / space = END this CATCH walk when the participant is at the goal line "
+                "(robot does not move)")
+    return "; t / space = MANUAL TRIGGER (1st: robot start, 2nd: message)"
+
+
+def audio_device_problems(audio_mode, device, robot_mode, allow_default=False) -> list:
+    """Robot mode: the pass controller plays through aplay on ``device``. ``default`` is most
+    likely NOT the robot's USB speaker on the Orin (HDMI), and aplay exits 0 there, so the
+    participant would hear nothing while every chime / message is logged as played. Refused
+    unless ``allow_default`` (run_session --allow-default-device, recorded in session.json)."""
+    if not robot_mode or str(audio_mode) != "aplay" or allow_default:
+        return []
+    if str(device or "default").strip() in ("", "default"):
+        return ["the pass controller plays audio on ALSA device 'default', most likely NOT the "
+                "robot's USB speaker (aplay -L; set audio.aplay_device in the config, or launch "
+                "audio_device:=..., and check with robot_session.sh sound); use "
+                "--allow-default-device only if 'default' was verified to be the speaker"]
+    return []
 
 
 def sync_chime_problems(audio_mode, chime_file, which=None) -> list:

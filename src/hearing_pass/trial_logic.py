@@ -16,9 +16,12 @@ States::
   robot.v_robot_limit)`` along the pre-defined path (``profiles.PassPlan``, y = 0 here).
   Auto trigger: along-x gap ``person_x - robot_x <= trigger.trigger_gap``; manual: second
   ``manual_trigger()``. Starts the stimulus (chime, then message).
-  The auto trigger is only allowed while the person is before ``trigger.max_person_x`` (default
-  ``corridor.goal_x``); once the person is past it, the robot brakes (``dec_v``) and the trial
-  ends ``no_trigger`` (the message is never played after the walk is over).
+  The auto trigger is only allowed while the person is before ``trigger.max_person_x`` (null =
+  ``corridor.goal_x``; never larger); once the person is past it, the robot brakes (``dec_v``)
+  and the trial ends ``no_trigger`` (the message is never played after the walk is over). The
+  same happens before the trigger when the person has stopped (speed below
+  ``trigger.stopped_speed`` over ``trigger.stopped_s``) at or after ``trigger.stopped_halt_x``
+  (null = off): a participant standing short of the goal line is never caught up with.
 - MESSAGE: keeps the path while the audio plays; the min-jerk shift to the pass lane starts a
   FIXED delay after the trigger -> PASS. The delay depends only on ``trigger.shift_start``
   (message_end | t0 | trigger | float s after message onset) and on the WHOLE stimulus set
@@ -36,9 +39,12 @@ States::
   (``geometry.in_protected_zone``), person estimate older than ``safety.max_person_age_s``
   (``person_stale``) or missing (``person_lost``), robot-wall clearance below
   ``wall_stop_fraction * robot.wall_margin_min`` (``wall_margin``), no robot pose
-  (``pose_lost``). Emergency deceleration ``robot.dec_emergency`` to zero, w = 0.
-- ABORT: ``abort(now, reason)`` (operator, joystick, ...) or the trial timeout. Same braking
-  (normal ``dec_v`` for a timeout).
+  (``pose_lost``), no LiDAR wall fix for ``wall_fix_timeout_s`` while the odometry pose relies on
+  it (``pose_unverified``). Emergency deceleration ``robot.dec_emergency`` to zero, w = 0 (for
+  ``wall_margin``: the heading is turned back parallel to the walls while braking, which pulls
+  the leading corner away from the wall).
+- ABORT: ``abort(now, reason)`` (operator, joystick, timeout from the runner, ...) or the trial
+  timeout. Same braking (normal ``dec_v`` and outcome ``timeout`` for a timeout).
 - After ``trial_end`` the machine returns zero commands with ``publish=True`` for
   ``zero_tail_s`` (0.5 s), then ``publish=False`` (the node goes silent on /cmd_vel) and IDLE.
 - Catch trial: ``catch_done`` when the person crosses ``corridor.goal_x``, or has stayed within
@@ -48,7 +54,10 @@ States::
   ``future_stamp_tol`` in the future (clock problem) are rejected (counted in ``trial_end``).
 - Request overrides may not change the safety envelope (``PROTECTED_KEYS``) unless the machine
   is built with ``allow_safety_overrides=True``; ``robot.v_robot`` is checked against the BASE
-  config's ``robot.v_robot_limit``.
+  config's ``robot.v_robot_limit`` (``trial_config``: the same rules are used by the session
+  runner's pre-flight check, ``session.resolve_controller_settings``).
+- Wall fixes (odometry pose): ``note_wall_fix(t, dy, dyaw)`` for every fused LiDAR wall fit;
+  count and corrections are reported in ``trial_end.wall_fixes``.
 
 Usage::
 
@@ -81,11 +90,18 @@ PersonEstimate.__doc__ = "Person centre in the corridor frame and its measuremen
 IDLE, WAIT_PERSON, APPROACH, MESSAGE, PASS, CLEAR, STOP, SAFETY_STOP, ABORT = conv.STATES
 MOVING_STATES = (APPROACH, MESSAGE, PASS, CLEAR, STOP)
 VALID_OUTCOMES = ("completed", "catch_done")
-# config keys a per-trial request may not override (the safety envelope; node-level ~set only)
-PROTECTED_KEYS = ("robot.v_robot_limit", "robot.dec_emergency", "robot.stop_x",
-                  "robot.wall_margin_min", "robot.length", "robot.width", "corridor.width",
-                  "corridor.length", "corridor.behind", "person.radius")
+# config keys a per-trial request may not override (the safety envelope; node-level ~set only).
+# start_x / start_y (odometry reset pose), dec_v / acc_v (stop_x braking vs the real drive),
+# offset / max_w / shift and return durations (swept wall clearance) and actuation_lag_s
+# decide where the robot really goes and stops, so they belong to the envelope as well.
+PROTECTED_KEYS = ("robot.v_robot_limit", "robot.dec_emergency", "robot.dec_v", "robot.acc_v",
+                  "robot.stop_x", "robot.start_x", "robot.start_y", "robot.offset",
+                  "robot.max_w", "robot.shift_duration", "robot.return_duration",
+                  "robot.actuation_lag_s", "robot.wall_margin_min", "robot.length",
+                  "robot.width", "corridor.width", "corridor.length", "corridor.behind",
+                  "person.radius")
 PROTECTED_SECTIONS = ("safety",)
+WALL_STOP_FRACTION = 0.5           # wall_margin safety stop at this fraction of robot.wall_margin_min
 DEFAULT_CATCH_END_MARGIN = 0.3      # m, used when trigger.catch_end_margin is not in the config
 JOY_ABORT_BUTTONS = (0, 1, 2, 3, 4)  # F710: A/B/X/Y and L1 (docs/INTERFACES.md section 3)
 AUDIO_EVENTS = (("chime_onset", "chime_onset"), ("message_onset", "message_onset"),
@@ -144,6 +160,12 @@ class PoseHistory(object):
     def clear(self):
         self._items = []
 
+    def shift(self, dy, dyaw):
+        """Apply a lateral / heading correction (wall fix) to every stored pose, so that later
+        corrections measured against an older pose do not count this one twice."""
+        self._items = [(t, x, y + float(dy), wrap_angle(yaw + float(dyaw)))
+                       for (t, x, y, yaw) in self._items]
+
     def __len__(self):
         return len(self._items)
 
@@ -201,6 +223,188 @@ def start_placement_problem(person_rel_x, cfg, tol):
                 "(tolerance %.2f): is the robot ahead of its start mark, or the participant "
                 "behind the start line?" % (d, expected, float(tol)))
     return None
+
+
+def protected_override_problems(base_cfg, cfg):
+    """Problems for a per-trial config ``cfg`` that changes the safety envelope of ``base_cfg``
+    (``PROTECTED_KEYS``, ``PROTECTED_SECTIONS``)."""
+    out = []
+    for key in PROTECTED_KEYS:
+        if get(cfg, key, None) != get(base_cfg, key, None):
+            out.append("override of %s is not allowed per trial (set it on the controller)"
+                       % key)
+    for sec in PROTECTED_SECTIONS:
+        if get(cfg, sec, None) != get(base_cfg, sec, None):
+            out.append("override of %s.* is not allowed per trial (set it on the controller)"
+                       % sec)
+    return out
+
+
+def trial_config(base_cfg, overrides=None, allow_safety_overrides=False):
+    """The config the pass controller runs one request with, and why it would refuse it.
+
+    ``base_cfg``: the controller's config (its file + launch ``set``); ``overrides``: the
+    request's ``overrides``. Rules (identical in ``PassStateMachine.start`` and the runner's
+    pre-flight check): the overrides apply on a copy; unless ``allow_safety_overrides`` they may
+    not change ``PROTECTED_KEYS`` / ``PROTECTED_SECTIONS``; the result must pass ``validate``;
+    ``robot.v_robot`` may not exceed the BASE ``robot.v_robot_limit``; ``robot.dec_emergency``
+    may not be below ``robot.dec_v``.
+    Returns ``(cfg, problems, warnings)`` (``cfg`` may be None when the overrides do not apply).
+    """
+    problems = []
+    warnings = []
+    cfg = None
+    try:
+        cfg = base_cfg.copy() if hasattr(base_cfg, "copy") else base_cfg
+        if overrides:
+            cfg = apply_overrides(cfg, overrides)
+            if not allow_safety_overrides:
+                problems += protected_override_problems(base_cfg, cfg)
+        warnings = validate(cfg)
+    except (ConfigError, KeyError, ValueError, TypeError) as exc:
+        problems.append("config: %s" % exc)
+        warnings = []
+    if not problems:
+        # the ceiling comes from the controller's BASE config, never from the request
+        v_lim = float(get(base_cfg, "robot.v_robot_limit"))
+        if float(get(cfg, "robot.v_robot")) > v_lim + 1e-12:
+            problems.append("robot.v_robot %.3f above the controller's robot.v_robot_limit %.3f "
+                            "(raise the limit on the controller launch, set:=..., not per trial)"
+                            % (float(get(cfg, "robot.v_robot")), v_lim))
+        if float(get(cfg, "robot.dec_emergency")) < float(get(cfg, "robot.dec_v")):
+            problems.append("robot.dec_emergency below robot.dec_v")
+    return cfg, problems, warnings
+
+
+EXTERNAL_ABORT_REASONS = ("operator", "timeout")
+
+
+def external_abort(text):
+    """``/hri/abort`` text -> ``(reason, detail)``. The text is the reason when it is one of
+    ``EXTERNAL_ABORT_REASONS`` (``operator``, ``timeout``: the runner's own trial timeout);
+    anything else is an ``operator`` abort with the text as detail."""
+    t = str(text if text is not None else "").strip()
+    if t in EXTERNAL_ABORT_REASONS:
+        return t, None
+    return "operator", (t or None)
+
+
+def track_turn_rate(pose, v, plan, k_cross=1.0, k_heading=3.0, v_soft=0.2, w_gate_v=0.1,
+                    max_w=1.0):
+    """Path-following turn rate of the pass controller (Stanley-like + curvature feed-forward),
+    clipped to ``max_w``. ``pose`` = (x, y, yaw), ``v`` = commanded speed, ``plan`` = PassPlan.
+    Returns ``(w, y_ref)``."""
+    x, y, yaw = float(pose[0]), float(pose[1]), float(pose[2])
+    y_ref, dy = plan.ref(x)
+    y_ref, dy = float(y_ref), float(dy)
+    h = 1e-3
+    dyp = float(plan.ref(x + h)[1])
+    dym = float(plan.ref(x - h)[1])
+    ddy = (dyp - dym) / (2.0 * h)
+    th_r = math.atan(dy)
+    dth_dx = ddy / (1.0 + dy * dy)
+    e = (y - y_ref) * math.cos(th_r)
+    th_d = th_r - math.atan2(k_cross * e, abs(v) + v_soft)
+    w = v * math.cos(yaw) * dth_dx + k_heading * wrap_angle(th_d - yaw)
+    if w_gate_v > 0.0:
+        w *= min(1.0, abs(v) / w_gate_v)
+    return max(-max_w, min(max_w, w)), y_ref
+
+
+def _mj(s, T):
+    u = min(max(s / T, 0.0), 1.0)
+    return u * u * u * (10.0 + u * (-15.0 + 6.0 * u)), 30.0 * u * u * (1.0 - u) * (1.0 - u) / T
+
+
+class _ScalarPlan(object):
+    """Pure-Python ``PassPlan.ref`` for scalar x (same formulas; ~20x faster than the numpy
+    version on one value), used by ``follower_wall_clearance``."""
+
+    def __init__(self, plan):
+        self.p = plan
+
+    def ref(self, x):
+        p = self.p
+        y, dy = 0.0, 0.0
+        if p.x_shift_start is not None:
+            pos, vel = _mj(x - p.x_shift_start, p.shift_length)
+            y, dy = p.lane_y * pos, p.lane_y * vel
+        y += p.start_y
+        if p.x_return_start is not None and x >= p.x_return_start:
+            pos, vel = _mj(x - p.x_return_start, p.return_length)
+            y = p.start_y + p._y_return_from * (1.0 - pos)
+            dy = -p._y_return_from * vel
+        return y, dy
+
+
+def follower_wall_clearance(cfg, lag_s=0.0, side="R", hold_s=(0.0, 2.0), k_cross=1.0,
+                            k_heading=3.0, v_soft=0.2, w_gate_v=0.1, dt=None):
+    """Smallest robot-wall gap (m) when the controller's own path follower (``track_turn_rate``,
+    turn rate clipped to ``robot.max_w``) drives an ideal unicycle at the cruise speed
+    ``min(robot.v_robot, robot.v_robot_limit)`` through the shift, a hold of each length in
+    ``hold_s`` (s) and the return. ``lag_s``: first-order lag of the drive's turn rate and speed
+    (actuation latency; 0 = ideal). Unlike ``config.swept_wall_clearance`` (robot exactly on the
+    path, heading = path heading) this includes the follower's overshoot and the turn-rate limit.
+    MODEL ESTIMATE for ``validate``; the real clearance must be checked in the dry run."""
+    v = min(float(get(cfg, "robot.v_robot")), float(get(cfg, "robot.v_robot_limit")))
+    max_w = float(get(cfg, "robot.max_w"))
+    L, W = float(get(cfg, "robot.length")), float(get(cfg, "robot.width"))
+    cw = float(get(cfg, "corridor.width"))
+    dt = 1.0 / float(get(cfg, "robot.control_rate")) if dt is None else float(dt)
+    lag = max(float(lag_s or 0.0), 0.0)
+    key = (v, max_w, L, W, cw, dt, lag, str(side), tuple(float(h) for h in hold_s),
+           float(k_cross), float(k_heading), float(v_soft), float(w_gate_v),
+           float(get(cfg, "robot.offset")), float(get(cfg, "robot.shift_duration")),
+           float(get(cfg, "robot.return_duration")), float(get(cfg, "robot.start_y")))
+    if key in _FOLLOWER_CACHE:
+        return _FOLLOWER_CACHE[key]
+    worst = None
+    for hold in hold_s:
+        plan = PassPlan.from_config(cfg, side)
+        splan = _ScalarPlan(plan)
+        x0 = plan.start_x
+        plan.begin_shift(x0 + 0.5)
+        x_ret = plan.x_shift_end + v * float(hold)
+        x, y, yaw = x0, float(plan.start_y), 0.0
+        w_act, v_act = 0.0, v
+        returned = False
+        n_max = int((plan.shift_length + plan.return_length + v * float(hold) + 3.0)
+                    / max(v * dt, 1e-6)) + 10
+        for _ in range(n_max):
+            if not returned and x >= x_ret:
+                plan.begin_return(x)
+                returned = True
+            w_cmd, _ = track_turn_rate((x, y, yaw), v, splan, k_cross, k_heading, v_soft,
+                                       w_gate_v, max_w)
+            if lag > 0.0:
+                a = min(dt / lag, 1.0)
+                w_act += a * (w_cmd - w_act)
+                v_act += a * (v - v_act)
+            else:
+                w_act, v_act = w_cmd, v
+            x += v_act * math.cos(yaw) * dt
+            y += v_act * math.sin(yaw) * dt
+            yaw = wrap_angle(yaw + w_act * dt)
+            c = _rect_wall_clearance_scalar(x, y, yaw, L, W, cw)
+            worst = c if worst is None else min(worst, c)
+            if returned and x >= plan.x_return_end + 1.0:
+                break
+    if len(_FOLLOWER_CACHE) > 256:
+        _FOLLOWER_CACHE.clear()
+    _FOLLOWER_CACHE[key] = worst
+    return worst
+
+
+_FOLLOWER_CACHE = {}
+
+
+def _rect_wall_clearance_scalar(x, y, yaw, length, width, corridor_width):
+    """Scalar ``geometry.rect_wall_clearance``: smallest corner-to-wall gap (m)."""
+    c, s = math.cos(yaw), math.sin(yaw)
+    hl, hw = 0.5 * length, 0.5 * width
+    ext = abs(s) * hl + abs(c) * hw          # largest |corner y - y| of the rotated rectangle
+    half = 0.5 * corridor_width
+    return min(half - (y + ext), (y - ext) + half)
 
 
 def shift_delay(option, entry, stimuli=None):
@@ -281,13 +485,22 @@ class OdomPoseTracker(object):
         self._last = o
         return tuple(self.pose)
 
-    def fuse_wall(self, y, theta, gain):
+    def fuse_wall(self, y, theta, gain, ref_pose=None):
+        """Complementary correction from one wall fit (y, theta) measured at a scan time.
+        ``ref_pose``: this tracker's pose AT that scan time (``PoseHistory.at(stamp)``); the
+        correction is ``gain * (measurement - ref_pose)`` and is added to the current pose, so
+        the scan latency (0.1-0.2 s, while the robot turns at up to max_w) does not drag the yaw
+        estimate back to an old heading. Without ``ref_pose`` the current pose is the reference
+        (only correct when the robot does not turn). Returns ``(dy, dyaw)`` applied, or None."""
         if self.pose is None:
             return None
         g = min(max(float(gain), 0.0), 1.0)
-        self.pose[1] += g * (float(y) - self.pose[1])
-        self.pose[2] = wrap_angle(self.pose[2] + g * wrap_angle(float(theta) - self.pose[2]))
-        return tuple(self.pose)
+        ref = self.pose if ref_pose is None else ref_pose
+        dy = g * (float(y) - float(ref[1]))
+        dyaw = g * wrap_angle(float(theta) - float(ref[2]))
+        self.pose[1] += dy
+        self.pose[2] = wrap_angle(self.pose[2] + dyaw)
+        return dy, dyaw
 
 
 def _person_tuple(person):
@@ -329,9 +542,9 @@ class PassStateMachine(object):
 
     def __init__(self, cfg, audio=None, require_person=True, k_cross=1.0, k_heading=3.0,
                  v_soft=0.2, w_gate_v=0.1, brake_lookahead_s=0.0, rest_speed=0.02,
-                 settle_s=1.0, zero_tail_s=0.5, wall_stop_fraction=0.5, audio_mode=None,
+                 settle_s=1.0, zero_tail_s=0.5, wall_stop_fraction=WALL_STOP_FRACTION, audio_mode=None,
                  stimuli=None, allow_safety_overrides=False, person_holdoff_s=0.0,
-                 future_stamp_tol=0.05, catch_settle_s=1.5):
+                 future_stamp_tol=0.05, catch_settle_s=1.5, wall_fix_timeout_s=None):
         self.base_cfg = cfg
         if isinstance(stimuli, dict):
             stimuli = list(stimuli.values())
@@ -340,6 +553,7 @@ class PassStateMachine(object):
         self.person_holdoff_s = float(person_holdoff_s)
         self.future_stamp_tol = float(future_stamp_tol)
         self.catch_settle_s = float(catch_settle_s)
+        self.wall_fix_timeout_s = None if wall_fix_timeout_s is None else float(wall_fix_timeout_s)
         self._now = 0.0
         if audio is None:
             audio = AudioPlayer("log", clock=lambda: self._now)
@@ -415,6 +629,12 @@ class PassStateMachine(object):
         self._t_catch_zone = None
         self.n_rejected_future = 0
         self.n_rejected_early = 0
+        self.n_wall_fixes = 0
+        self._t_wall_fix = None
+        self.last_wall_correction = None
+        self.max_wall_correction = [0.0, 0.0]
+        self.safety_reason = None
+        self._p_hist = []              # (stamp, x) of new person estimates (stopped check)
 
     @property
     def running(self):
@@ -456,24 +676,10 @@ class PassStateMachine(object):
         cfg = None
         warnings = []
         if not problems:
-            try:
-                cfg = self.base_cfg.copy() if hasattr(self.base_cfg, "copy") else self.base_cfg
-                ov = self.request.get("overrides") or {}
-                if ov:
-                    cfg = apply_overrides(cfg, ov)
-                    if not self.allow_safety_overrides:
-                        problems += self._protected_changes(cfg)
-                warnings = validate(cfg)
-            except (ConfigError, KeyError, ValueError, TypeError) as exc:
-                problems.append("config: %s" % exc)
-                warnings = []
-        if not problems:
-            # the ceiling comes from the controller's BASE config, never from the request
-            v_lim = float(get(self.base_cfg, "robot.v_robot_limit"))
-            if float(get(cfg, "robot.v_robot")) > v_lim + 1e-12:
-                problems.append("robot.v_robot above robot.v_robot_limit %.3f" % v_lim)
-            if float(get(cfg, "robot.dec_emergency")) < float(get(cfg, "robot.dec_v")):
-                problems.append("robot.dec_emergency below robot.dec_v")
+            cfg, cfg_problems, warnings = trial_config(
+                self.base_cfg, self.request.get("overrides") or {},
+                self.allow_safety_overrides)
+            problems += cfg_problems
         self.is_catch = (self.request.get("type") == "catch")
         stim_fallback = False
         if not problems and not self.is_catch:
@@ -519,6 +725,10 @@ class PassStateMachine(object):
         self.goal_x = float(get(cfg, "corridor.goal_x"))
         mpx = get(cfg, "trigger.max_person_x", None)
         self.max_person_x = self.goal_x if mpx is None else min(float(mpx), self.goal_x)
+        shx = get(cfg, "trigger.stopped_halt_x", None)
+        self.stopped_halt_x = None if shx is None else float(shx)
+        self.stopped_speed = float(get(cfg, "trigger.stopped_speed", 0.0) or 0.0)
+        self.stopped_s = float(get(cfg, "trigger.stopped_s", 0.0) or 0.0)
         cem = get(cfg, "trigger.catch_end_margin", None)
         self.catch_end_margin = DEFAULT_CATCH_END_MARGIN if cem is None else max(float(cem), 0.0)
         self.woz_pass_x = self.goal_x + float(get(cfg, "robot.ahead_margin"))
@@ -552,7 +762,8 @@ class PassStateMachine(object):
                            "brake_lookahead_s": self.brake_lookahead_s,
                            "rest_speed": self.rest_speed, "settle_s": self.settle_s,
                            "wall_stop_clearance": self.wall_stop,
-                           "require_person": self.require_person},
+                           "require_person": self.require_person,
+                           "wall_fix_timeout_s": self.wall_fix_timeout_s},
             "audio_mode": self.audio_mode,
             "stimulus": None if self.is_catch else {
                 k: entry.get(k) for k in ("id", "text", "file", "chime_file",
@@ -563,6 +774,8 @@ class PassStateMachine(object):
             "shift_delay_s": self.shift_delay,
             "shift_anchor": "trigger",
             "max_person_x": self.max_person_x,
+            "stopped_halt": None if self.stopped_halt_x is None else {
+                "x": self.stopped_halt_x, "speed": self.stopped_speed, "s": self.stopped_s},
             "catch_end_margin": self.catch_end_margin,
             "woz_pass_x": None if self.require_person else self.woz_pass_x,
             "config_warnings": list(warnings) + list(shift_notes),
@@ -576,17 +789,7 @@ class PassStateMachine(object):
 
     def _protected_changes(self, cfg):
         """Problems for request overrides that change the safety envelope."""
-        out = []
-        base = self.base_cfg
-        for key in PROTECTED_KEYS:
-            if get(cfg, key, None) != get(base, key, None):
-                out.append("override of %s is not allowed per trial (set it on the controller)"
-                           % key)
-        for sec in PROTECTED_SECTIONS:
-            if get(cfg, sec, None) != get(base, sec, None):
-                out.append("override of %s.* is not allowed per trial (set it on the controller)"
-                           % sec)
-        return out
+        return protected_override_problems(self.base_cfg, cfg)
 
     def _check_request(self, request):
         p = []
@@ -639,9 +842,32 @@ class PassStateMachine(object):
         if detail:
             extra["detail"] = str(detail)
         self.state = ABORT
-        self._stop_dec = self.profile.dec_emergency if self.profile else None
-        self._pending_outcome = "abort"
+        if str(reason) == "timeout":
+            # the runner's own trial timeout: same as the controller's (normal braking)
+            self._stop_dec = self.profile.dec if self.profile else None
+            self._pending_outcome = "timeout"
+        else:
+            self._stop_dec = self.profile.dec_emergency if self.profile else None
+            self._pending_outcome = "abort"
         return [self._ev(now, "abort", **extra)]
+
+    def note_wall_fix(self, t, dy=None, dyaw=None):
+        """A LiDAR wall fit measured at ``t`` (scan stamp) was fused into the odometry pose with
+        the correction ``(dy, dyaw)`` (None: received before the trial, not fused). Feeds the
+        ``pose_unverified`` check (``wall_fix_timeout_s``) and ``trial_end.wall_fixes``."""
+        t = float(t)
+        if self._t_wall_fix is None or t > self._t_wall_fix:
+            self._t_wall_fix = t
+        if dy is None or not self.running:
+            return
+        self.n_wall_fixes += 1
+        self.last_wall_correction = [float(dy), float(dyaw or 0.0)]
+        self.max_wall_correction[0] = max(self.max_wall_correction[0], abs(float(dy)))
+        self.max_wall_correction[1] = max(self.max_wall_correction[1], abs(float(dyaw or 0.0)))
+
+    def wall_fix_age(self, now):
+        """s since the newest wall fix (None: none yet)."""
+        return None if self._t_wall_fix is None else float(now) - self._t_wall_fix
 
     def fail(self, now, detail, reason="controller_error"):
         """End the trial at once, without waiting for the robot to come to rest: an exception in
@@ -891,6 +1117,11 @@ class PassStateMachine(object):
         if self.request is not None and not self.is_catch and self.plan is not None:
             extra["return_complete"] = bool(self.cleared)
             extra["min_edge_dist"] = self.min_edge_dist
+        if self.wall_fix_timeout_s is not None or self.n_wall_fixes:
+            extra["wall_fixes"] = {"n": self.n_wall_fixes,
+                                   "last_correction": self.last_wall_correction,
+                                   "max_abs_dy": self.max_wall_correction[0],
+                                   "max_abs_dyaw": self.max_wall_correction[1]}
         return [self._ev(now, "trial_end", **extra)]
 
     def _at_rest(self, now):
@@ -906,21 +1137,8 @@ class PassStateMachine(object):
     # ================================================================== control
     def _track_w(self, v):
         """Path-following turn rate (Stanley-like + curvature feed-forward), clipped to max_w."""
-        x, y, yaw = self._pose
-        y_ref, dy = self.plan.ref(x)
-        y_ref, dy = float(y_ref), float(dy)
-        h = 1e-3
-        dyp = float(self.plan.ref(x + h)[1])
-        dym = float(self.plan.ref(x - h)[1])
-        ddy = (dyp - dym) / (2.0 * h)
-        th_r = math.atan(dy)
-        dth_dx = ddy / (1.0 + dy * dy)
-        e = (y - y_ref) * math.cos(th_r)
-        th_d = th_r - math.atan2(self.k_cross * e, abs(v) + self.v_soft)
-        w = v * math.cos(yaw) * dth_dx + self.k_heading * wrap_angle(th_d - yaw)
-        if self.w_gate_v > 0.0:
-            w *= min(1.0, abs(v) / self.w_gate_v)
-        return max(-self.max_w, min(self.max_w, w)), y_ref
+        return track_turn_rate(self._pose, v, self.plan, self.k_cross, self.k_heading,
+                               self.v_soft, self.w_gate_v, self.max_w)
 
     def _cruise_command(self, dt, v_target=None):
         """Accel-limited speed towards cruise with the stop_x cap. Returns (v, braking)."""
@@ -955,6 +1173,10 @@ class PassStateMachine(object):
                                          self.W, self.corr_w))
         if wall < self.wall_stop:
             return "wall_margin", edge
+        if self.wall_fix_timeout_s is not None:
+            age = self.wall_fix_age(now)
+            if age is None or age > self.wall_fix_timeout_s:
+                return "pose_unverified", edge
         if not self.require_person:
             if self._person is not None and self._fresh(now):
                 inside, _ = in_protected_zone(self._pose, (self._person.x, self._person.y),
@@ -1006,6 +1228,9 @@ class PassStateMachine(object):
         if new_p is not None and (self._person is None or new_p.stamp > self._person.stamp):
             self._prev_person = self._person
             self._person = new_p
+            self._p_hist.append((new_p.stamp, new_p.x))
+            while len(self._p_hist) > 1 and self._p_hist[1][0] <= new_p.stamp - self.stopped_s:
+                self._p_hist.pop(0)
         elif new_p is not None and new_p.stamp == self._person.stamp:
             self._person = new_p
         events = []
@@ -1033,6 +1258,7 @@ class PassStateMachine(object):
         if s in MOVING_STATES and not self.is_catch and (s != STOP or self.v_cmd > 0.0):
             reason, edge = self._safety(now)
             if reason is not None:
+                self.safety_reason = reason
                 events.append(self._ev(now, "safety_stop", reason=reason, edge_dist=edge))
                 self.audio_stop()
                 self.state = s = SAFETY_STOP
@@ -1079,6 +1305,13 @@ class PassStateMachine(object):
                     and self._person.x >= self.max_person_x):
                 self.halted = "person past trigger.max_person_x %.2f before the trigger" \
                     % self.max_person_x
+                self._pending_outcome = "no_trigger"
+                self.braking = True
+                self.state = s = STOP
+            if (s == APPROACH and not self.triggered and self.halted is None
+                    and self.require_person and self._fresh(now) and self._person_stopped()):
+                self.halted = ("person stopped at x %.2f (>= trigger.stopped_halt_x %.2f) before "
+                               "the trigger" % (self._person.x, self.stopped_halt_x))
                 self._pending_outcome = "no_trigger"
                 self.braking = True
                 self.state = s = STOP
@@ -1131,6 +1364,12 @@ class PassStateMachine(object):
                 self.profile.dec_emergency if self.profile else 1.0)
             v = self.profile.step(self.v_cmd, 0.0, dt, dec) if self.profile else 0.0
             w = 0.0
+            if (s == SAFETY_STOP and self.safety_reason == "wall_margin" and self._pose is not None
+                    and v > 0.0):
+                # too close to a wall: while braking, turn the heading back parallel to the walls
+                # (for |yaw| < atan(L / W) this always pulls the outermost corner away from the
+                # wall); braking straight on would carry the leading corner into the wall
+                w = max(-self.max_w, min(self.max_w, -self.k_heading * wrap_angle(self._pose[2])))
             self.v_cmd, self.w_cmd = v, w
             if self.plan is not None and self._pose is not None:
                 ref_y = float(self.plan.ref_y(self._pose[0]))
@@ -1143,6 +1382,19 @@ class PassStateMachine(object):
             self.v_cmd = self.w_cmd = 0.0
         self._write_row(now, ref_y)
         return Command(self.v_cmd, self.w_cmd, True), events
+
+    def _person_stopped(self):
+        """Person at/after ``trigger.stopped_halt_x`` whose speed over the last
+        ``trigger.stopped_s`` is below ``trigger.stopped_speed`` (False while unknown)."""
+        p = self._person
+        if self.stopped_halt_x is None or p is None or p.x < self.stopped_halt_x:
+            return False
+        if not self._p_hist or self.stopped_s <= 0.0:
+            return False
+        t_ref, x_ref = self._p_hist[0]
+        if p.stamp - t_ref < self.stopped_s - 1e-9:
+            return False                          # not observed for a whole window yet
+        return (p.x - x_ref) / (p.stamp - t_ref) < self.stopped_speed
 
     def _outcome(self):
         return ("completed" if self.pass_completed else

@@ -481,6 +481,19 @@ def _angle_wrap_half(a):
 
 # --------------------------------------------------------------------------- tracker
 
+def path_yaw_search(cfg, extra=math.radians(10.0), minimum=math.radians(20.0)):
+    """Yaw range (rad) for the global wall search: the largest heading of the pre-defined pass
+    path (min-jerk shift / return: slope 1.875 * offset / (v_robot * duration)) + ``extra``
+    (follower overshoot), at least ``minimum``."""
+    v = float(get(cfg, "robot.v_robot"))
+    T = min(float(get(cfg, "robot.shift_duration")), float(get(cfg, "robot.return_duration")))
+    off = abs(float(get(cfg, "robot.offset")))
+    if v <= 0 or T <= 0:
+        return max(minimum, math.radians(60.0))
+    head = math.atan(1.875 * off / (v * T))
+    return min(max(minimum, head + extra), math.radians(80.0))
+
+
 class TrackerParams(object):
     """All tracker settings. ``from_config`` reads ``tracking.*``, ``corridor.*``, ``robot.*``,
     ``person.radius`` and ``trigger.start_trigger_x``; keyword arguments override anything
@@ -516,6 +529,17 @@ class TrackerParams(object):
       surface by ``surface`` (robust against single noisy points; lower = more conservative).
     - ``gate_radius`` [0.6 m]: a new cluster continues the track if it is within this of the
       predicted position (+ ``gate_growth`` * time since the last match).
+    - ``ambiguity_margin`` [0.2 m]: when a second candidate inside the gate is within this of
+      the best one's distance to the prediction, the scan is not used for the track (no
+      estimate is published; it coasts and is dropped after ``max_coast_s``), instead of
+      possibly switching to a bin, a door frame or a second person.
+    - ``max_jump_away`` [0.35 m]: a track update whose range from the robot is more than this
+      beyond the predicted range is rejected (coast). A jump AWAY from the robot is the
+      dangerous identity switch (the robot would believe the participant further ahead than
+      they are); a jump towards the robot only makes the safety layer stop earlier.
+    - ``wall_yaw_search`` [20 deg; ``from_config``: the pass path's largest heading + 10 deg,
+      at least 20 deg] (rad): yaw range of the global wall search; must exceed every heading
+      the robot reaches on the shift / return.
     - ``gate_growth`` [1.0 m/s], ``max_coast_s`` [1.0 s]: drop the track after this long unmatched.
     - ``acquire_max_range`` [4.0 m]: a new track only starts on a cluster ahead of the robot
       (base_link x > 0) and nearer than this.
@@ -536,7 +560,8 @@ class TrackerParams(object):
                     near_percentile=10.0, gate_radius=0.6, gate_growth=1.0,
                     max_coast_s=1.0, acquire_max_range=4.0, acquire_x_margin=0.5,
                     wall_q_min=0.5, wall_x_range=4.0, wall_band=0.30, min_wall_points=30,
-                    pose_max_age_s=0.5)
+                    pose_max_age_s=0.5, ambiguity_margin=0.2, max_jump_away=0.35,
+                    wall_yaw_search=math.radians(20.0))
 
     def __init__(self, **kw):
         self.corridor_width = float(kw.pop("corridor_width"))
@@ -591,6 +616,7 @@ class TrackerParams(object):
             kw["centre_method"] = method
         if "centre_offset" in overrides and "centre_method" not in overrides:
             kw["centre_method"] = "offset"            # e.g. _centre_offset:=0.15 in the dry run
+        kw["wall_yaw_search"] = path_yaw_search(cfg)
         kw.update(overrides)
         return cls(**kw)
 
@@ -646,14 +672,19 @@ class PersonTracker(object):
         keep &= outside_footprint(xyz[:, :2], p.robot_length, p.robot_width, p.self_margin)
         return xyz[keep], n_in
 
-    def process(self, xyz_sensor, stamp, robot_pose=None, robot_pose_age=0.0):
+    def process(self, xyz_sensor, stamp, robot_pose=None, robot_pose_age=0.0, reacquire=False):
+        """One scan (see the class docstring). ``reacquire=True`` drops the track first, so the
+        person is acquired afresh (the node does this between trials: the start-placement check
+        must see the participant on the start line, not whatever the track was last locked on)."""
         p = self.p
         stamp = float(stamp)
+        if reacquire:
+            self.track = None
         pose = self._usable_pose(robot_pose, robot_pose_age)
         pts, n_in = self.preprocess(xyz_sensor)
         out = {"stamp": stamp, "person": None, "person_info": None, "wall": None,
                "bounds": "nominal", "n_in": n_in, "n_band": int(pts.shape[0]), "n_kept": 0,
-               "n_clusters": 0, "n_candidates": 0}
+               "n_clusters": 0, "n_candidates": 0, "track_reject": None}
 
         # wall fit -----------------------------------------------------------
         wall = None
@@ -668,7 +699,7 @@ class PersonTracker(object):
                 hint_y = 0.0
             wall = fit_walls(pts[:, :2], p.corridor_width, prior=None, hint_y=hint_y,
                              band=p.wall_band, x_range=(-p.wall_x_range, p.wall_x_range),
-                             min_wall_points=p.min_wall_points)
+                             min_wall_points=p.min_wall_points, yaw_search=p.wall_yaw_search)
             out["wall"] = wall
         wall_good = wall is not None and wall.ok and wall.quality >= p.wall_q_min
         if wall_good:
@@ -709,8 +740,10 @@ class PersonTracker(object):
         out["n_candidates"] = len(cands)
         for f in cands:
             f["cx"], f["cy"] = self.body_centre(f["x"], f["y"], kept[labels == f["index"], :2])
-        sel = self.select(cands, stamp, pose, lat)
+        reject = []
+        sel = select_person(cands, self.track, stamp, p, pose, lat, reject=reject)
         if sel is None:
+            out["track_reject"] = reject[0] if reject else None
             self._coast(stamp)
             return out
         f, how = sel
@@ -787,11 +820,16 @@ class PersonTracker(object):
             self.track = None
 
 
-def select_person(cands, track, stamp, params, pose=None, lat=(0.0, 0.0)):
+def select_person(cands, track, stamp, params, pose=None, lat=(0.0, 0.0), reject=None):
     """Choose the person among candidate clusters.
 
     With a live track (matched within ``max_coast_s``): the candidate nearest to the predicted
     position, if within ``gate_radius + gate_growth * (stamp - last match)``; otherwise None.
+    No update either (None; ``reject`` list gets the reason) when the match is ambiguous (a
+    second candidate in the gate within ``ambiguity_margin`` of the best distance:
+    ``"ambiguous"``) or jumps AWAY from the robot by more than ``max_jump_away`` beyond the
+    predicted range (``"jump_away"``): the track then coasts, nothing is published, and the
+    controller's stale / lost checks stop the robot rather than following a wrong object.
     Without a track: the nearest candidate ahead of the robot (base_link x > 0) within
     ``acquire_max_range`` and, when the robot pose is known, with corridor x <=
     ``start_trigger_x + acquire_x_margin``. Candidates use ``cx, cy`` (body centre) when present.
@@ -808,13 +846,26 @@ def select_person(cands, track, stamp, params, pose=None, lat=(0.0, 0.0)):
         dt = max(0.0, stamp - track["t"])
         px, py = track["x"] + track["vx"] * dt, track["y"] + track["vy"] * dt
         gate = p.gate_radius + p.gate_growth * max(0.0, stamp - track["t_match"])
-        best, best_d = None, None
+        inside = []
         for f in cands:
             x, y = cxy(f)
             d = math.hypot(x - px, y - py)
-            if d <= gate and (best_d is None or d < best_d):
-                best, best_d = f, d
-        return None if best is None else (best, "track")
+            if d <= gate:
+                inside.append((d, f))
+        if not inside:
+            return None
+        inside.sort(key=lambda df: df[0])
+        best_d, best = inside[0]
+        if len(inside) > 1 and inside[1][0] - best_d < p.ambiguity_margin:
+            if reject is not None:
+                reject.append("ambiguous")
+            return None
+        bx, by = cxy(best)
+        if math.hypot(bx, by) - math.hypot(px, py) > p.max_jump_away:
+            if reject is not None:
+                reject.append("jump_away")
+            return None
+        return best, "track"
     best, best_r = None, None
     for f in cands:
         x, y = cxy(f)

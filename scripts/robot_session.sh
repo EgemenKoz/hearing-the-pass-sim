@@ -16,7 +16,7 @@
 #   ssh -t moborobot@192.168.137.251 docker exec -it moborobo_nav \
 #       bash /root/catkin_ws/src/hearing_the_pass/scripts/robot_session.sh launch
 # roscore, motor and LiDAR must already run (moborobo.ps1 [1] joystick + ~/mrun.sh lidar).
-# Docs: docs/reference/ROBOT.md
+# Docs: docs/ROBOT_SETUP.md
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MASTER_IP="${MOBOROBOT_IP:-192.168.137.251}"

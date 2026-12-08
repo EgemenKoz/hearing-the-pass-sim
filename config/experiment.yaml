@@ -14,7 +14,9 @@
 # also be overridden for one run with --set section.key=value (scripts/run_session.py etc.;
 # robot: launch set:="key=value ..."). Unknown keys are refused. The pass controller refuses
 # per-trial overrides of the safety envelope (safety.*, robot.v_robot_limit, dec_emergency,
-# stop_x, wall_margin_min, robot/corridor size, person.radius): change those here.
+# dec_v, acc_v, stop_x, start_x/y, offset, max_w, shift/return_duration, actuation_lag_s,
+# wall_margin_min, robot/corridor size, person.radius): change those here or on the controller
+# launch (set:=...). run_session.py checks the same rules before the first walk.
 
 setting: corridor            # corridor | outdoor (written to session.json)
 
@@ -42,14 +44,24 @@ robot:
   dec_emergency: 1.5         # braking used by SAFETY_STOP / ABORT (m/s^2; hardware may brake harder)
   offset: 0.50               # lateral position of the robot centre during the pass, |y| (m).
                              #   1.75 m corridor, robot 0.45 wide: wall gap = 0.875 - 0.50 - 0.225 = 0.15 m
-  shift_duration: 1.5        # minimum-jerk lateral shift 0 -> +-offset (s). 1.5 s at 0.8 m/s needs more turn
-                             #   rate than max_w (follower saturates, ~6 cm off); 2.5 s tracks within 2 cm
-  return_duration: 1.5       # minimum-jerk shift back to y = 0 after the pass (s)
+  shift_duration: 2.5        # minimum-jerk lateral shift 0 -> +-offset (s); path length = v_robot x this.
+                             #   validate() estimates the swept footprint with the controller's follower
+                             #   (max_w) and actuation_lag_s: refused below wall_margin_min / 2 (the
+                             #   controller's wall_margin stop), warned below wall_margin_min. At 0.8 m/s,
+                             #   lag 0.2 s (MODEL ESTIMATE): 1.5 s -> 0.040 m, 2.5 s -> 0.078 m,
+                             #   3.0 s -> 0.101 m. A slower robot needs longer durations (fixed time, shorter
+                             #   path, steeper heading). A longer shift also needs more room behind the
+                             #   walker (docs/EXPERIMENT_PROTOCOL.md §3): TEAM DECISION with the measured speed
+  return_duration: 2.5       # minimum-jerk shift back to y = 0 after the pass (s); same check (the rear
+                             #   corner swings out in the return, so both durations matter)
   ahead_margin: 1.1          # pass complete when robot centre is this far ahead of the person centre (m)
   stop_x: 6.8                # the robot centre comes to rest at or before this x (m); front at 7.15
   wall_margin_min: 0.08      # refuse a configuration whose robot-wall gap at offset is below this (m);
                              #   the controller's wall_margin safety stop uses half of it (0.04 m)
   max_w: 1.0                 # turn-rate limit used by the path follower (rad/s)
+  actuation_lag_s: 0.2       # MEASURE. Drive response lag (cmd_vel -> wheel speed, s): used for the stop_x
+                             #   braking look-ahead (pass_controller ~brake_lookahead_s default) and the
+                             #   swept-footprint check in validate()
   control_rate: 20.0         # control loop rate of pass_controller (Hz); also the trial_##.csv row rate
 
 trigger:
@@ -60,9 +72,16 @@ trigger:
   shift_start: message_end   # TEAM DECISION. message_end | t0 | trigger | <float s after message onset>;
                              #   a fixed delay after the trigger over the whole stimulus set (same path
                              #   for P/I/A). message_end: the front zone reaches the walker first (§3)
-  max_person_x: null         # no trigger once the person estimate is at/after this x (m); null = goal_x
-                             #   (never larger). A LiDAR estimate of someone standing on the goal line reads
-                             #   a few cm short, so a value like goal_x - 0.3 is safer (team decision)
+  max_person_x: 4.4          # no trigger once the person estimate is at/after this x (m); null = goal_x
+                             #   (never larger). goal_x - person.radius - 0.3: a participant who stops with
+                             #   the toes on the goal line has the centre ~0.3 m short of it (and the LiDAR
+                             #   reads a few cm short), so goal_x itself is never reached and the robot
+                             #   would catch the standing participant after the walk
+  stopped_halt_x: 4.0        # before the trigger: a person at/after this x who has STOPPED (speed below
+                             #   stopped_speed over stopped_s) ends the approach (no_trigger, no message);
+                             #   null = off
+  stopped_speed: 0.2         # (m/s)
+  stopped_s: 1.0             # (s)
   catch_end_margin: 0.3      # catch trial ends when the person stays within this of goal_x for 1.5 s (m)
   person_lost_timeout_s: 5.0 # WAIT_PERSON gives up after this long without a valid person (trial invalid)
   trial_timeout_s: 40.0      # whole trial (s); also the runner's wait for trial_end (+ --end-margin)
@@ -131,8 +150,13 @@ tracking:                    # real robot: person from the RS-16 LiDAR (scripts/
 robot_pose:
   source: odom               # sim_truth (Gazebo ground truth) | odom (odometry reset at trial start)
   odom_topic: /odom          # nav_msgs/Odometry of the robot
-  wall_correction: true      # fuse the LiDAR wall fit into y / yaw on the real robot
-  wall_gain: 0.2             # complementary-filter gain per update
+  wall_correction: true      # fuse the LiDAR wall fit into y / yaw on the real robot (needs the tracker;
+                             #   false = odometry only: a 1 deg placement error is ~9 cm at x = 5 m)
+  wall_gain: 0.2             # complementary-filter gain per update (applied against the pose at the
+                             #   scan time, so the scan latency does not lag the yaw estimate)
+  wall_fix_timeout_s: 1.0    # with wall_correction: refuse a robot trial without a wall fix in the last
+                             #   this many s, and safety-stop (pose_unverified) when none arrives for
+                             #   this long while the robot moves
 
 session:
   n_blocks: 3                # blocks per participant

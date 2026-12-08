@@ -24,9 +24,14 @@ ENTRY = {"chime_file": "chime.wav", "chime_to_message_s": 0.6, "word_end_s": 1.2
          "duration_s": 1.6}
 # scenarios in which the pass completes (see docs/reference/T4.md: with shift_start
 # message_end the robot's front zone reaches a slow walker before the shift starts)
-PASS_OK = {"trigger.shift_start": "trigger"}
-FAST_SIM = {"robot.v_robot_limit": 1.2, "robot.v_robot": 1.2, "robot.acc_v": 1.0,
-            "trigger.shift_start": "trigger"}
+# The logic tests use the short 1.5 s shift / return of the earlier config (the test robot is
+# an ideal unicycle without turn lag, so actuation_lag_s 0): with the shipped 2.5 s the robot's
+# front zone reaches these slow walkers in the middle of the shift (a TEAM DECISION, §3).
+SHORT_PATH = {"robot.shift_duration": 1.5, "robot.return_duration": 1.5,
+              "robot.actuation_lag_s": 0.0}
+PASS_OK = dict(SHORT_PATH, **{"trigger.shift_start": "trigger"})
+FAST_SIM = dict(SHORT_PATH, **{"robot.v_robot_limit": 1.2, "robot.v_robot": 1.2,
+                               "robot.acc_v": 1.0, "trigger.shift_start": "trigger"})
 
 
 def entry_for(sid):
@@ -184,7 +189,9 @@ def test_event_timeline_matches_entry(cfg):
 
 def test_shift_start_message_end_waits_for_audio(cfg):
     # robot just faster than the walker; the shift starts at the (longest) message end
-    sm, events, _, _, _ = simulate(cfg, {"trigger.shift_start": "message_end"}, v_h=0.55)
+    # (max_person_x = goal_x so that this late trigger still happens)
+    sm, events, _, _, _ = simulate(cfg, {"trigger.shift_start": "message_end",
+                                         "trigger.max_person_x": None}, v_h=0.55)
     ss = first(events, "shift_start")
     assert ss is not None
     assert ss["t"] == pytest.approx(first(events, "message_end")["t"], abs=DT + 1e-9)
@@ -580,7 +587,9 @@ def test_odom_pose_tracker_rotated_odom_frame():
     p = tr.update((5.0 - math.sin(0.1), 4.0 + math.cos(0.1), math.pi / 2 + 0.1))
     assert p[0] == pytest.approx(-1.0 + math.cos(0.1))
     assert p[1] == pytest.approx(math.sin(0.1))
-    p = tr.fuse_wall(0.0, 0.0, 0.5)
+    d = tr.fuse_wall(0.0, 0.0, 0.5)
+    assert d[0] == pytest.approx(-math.sin(0.1) / 2) and d[1] == pytest.approx(-0.05)
+    p = tr.pose
     assert p[1] == pytest.approx(math.sin(0.1) / 2) and p[2] == pytest.approx(0.05)
 
 
@@ -683,9 +692,9 @@ def test_no_message_after_the_person_reached_the_goal(cfg):
     assert "trigger" not in n and "chime_onset" not in n and "safety_stop" not in n
     assert sm.outcome == "no_trigger" and sm.valid_auto is False
     assert any("max_person_x" in r for r in sm.invalid_reasons)
-    t_goal = 5.0
-    after = [st for st in states if st[0] >= t_goal + 1.2]
-    assert after and all(abs(st[4]) < 1e-9 for st in after)       # at rest ~1 s after the goal
+    t_halt = float(cfg.get_path("trigger.max_person_x")) / 1.0     # person crosses max_person_x
+    after = [st for st in states if st[0] >= t_halt + 1.2]
+    assert after and all(abs(st[4]) < 1e-9 for st in after)       # at rest ~1 s after the halt
     gap_end = 5.0 - states[-1][1]
     assert gap_end > 3.0                                           # stayed far behind
 

@@ -20,7 +20,12 @@ answer (R/L/N, robot walks only), valid (y/n, Enter = controller's valid_auto), 
 
 Keys while a trial runs: ``a`` = abort (publishes /hri/abort "operator"), Ctrl+C = abort, a
 second Ctrl+C stops the session (resume later with --resume). With trigger.mode manual:
-``t`` or space = /hri/manual_trigger (1st press: robot start, 2nd: message).
+``t`` or space = /hri/manual_trigger (robot walk: 1st press robot start, 2nd message; catch
+walk: one press ENDS the walk when the participant is at the goal line, needed when the
+controller has no person estimate, person_source none; otherwise the catch walk also ends by
+itself when the participant reaches the goal).
+A robot session refuses to start when the controller plays on ALSA device 'default' (most
+likely not the USB speaker) unless --allow-default-device.
 
 Settings: after the pass controller connects, the runner reads its launch params
 (``/pass_controller/config``, ``set``, ``audio_mode``, ``audio_device``) and uses the controller's
@@ -104,6 +109,11 @@ def parse_args(argv=None):
                     help="robot: run with PLACEHOLDER audio without asking (rehearsal only)")
     ap.add_argument("--allow-config-change", action="store_true",
                     help="resume although the resolved config differs (recorded in session.json)")
+    ap.add_argument("--allow-default-device", action="store_true",
+                    help="robot: accept the pass controller playing on ALSA device 'default' "
+                         "(refused otherwise: on the Orin 'default' is most likely not the USB "
+                         "speaker); only after checking that 'default' IS the speaker "
+                         "(recorded in session.json)")
     return ap.parse_args(argv)
 
 
@@ -311,6 +321,14 @@ class Runner(object):
                  float(hconfig.get(eff, "robot.v_robot_limit")), self.audio_mode,
                  self.audio_device))
 
+    def check_audio_device(self):
+        """Robot mode: refuse the controller's aplay device 'default' (not the USB speaker on the
+        Orin; aplay exits 0 there and every chime / message would be logged as played)."""
+        probs = hs.audio_device_problems(self.audio_mode, self.audio_device, not self.sim,
+                                         self.args.allow_default_device)
+        if probs:
+            raise hs.SessionError("audio: " + "; ".join(probs))
+
     def check_sync_possible(self):
         """Robot mode: refuse to start when the sync chime cannot be played (unless --no-sync)."""
         if self.sim or self.args.no_sync:
@@ -378,7 +396,8 @@ class Runner(object):
                 "time": hs.now_iso(), "git_commit": g["commit"], "git_dirty": g["dirty"],
                 "code_hash": hs.code_hash(REPO_ROOT), "config_diff": diff, "argv": argv,
                 "n_responses": len(self.state.responses),
-                "controller": self.controller_record(), "sync_chime": not self.args.no_sync})
+                "controller": self.controller_record(), "sync_chime": not self.args.no_sync,
+                "allow_default_device": bool(self.args.allow_default_device)})
             if f1 is not None:
                 info["f1"] = f1
             info["status"] = "running"
@@ -392,6 +411,7 @@ class Runner(object):
             info["config_warnings"] = list(self.warnings)
             info["controller"] = self.controller_record()
             info["trigger_mode"] = hconfig.get(self.cfg, "trigger.mode", None)
+            info["allow_default_device"] = bool(self.args.allow_default_device)
             info["sync_chime"] = {"enabled": (not self.sim) and not self.args.no_sync,
                                   "file": self.manifest.get("sync_chime_file"),
                                   "audio_mode": self.audio_mode, "device": self.audio_device}
@@ -457,8 +477,7 @@ class Runner(object):
         self.emit("request_sent", tid, request=req)
         self.pub_req.publish(self.String(json.dumps(req, sort_keys=True)))
         print("Trial %s running.%s" % (tid, "" if self.sim else "  Keys: a = abort%s"
-                                       % ("; t / space = MANUAL TRIGGER (1st: robot start, "
-                                          "2nd: message)" if self.manual else "")))
+                                       % hs.manual_key_hint(walk, self.manual)))
         outcome, valid_auto = self.wait_trial(walk)
         self.print_trial_summary(walk, outcome, valid_auto)
         if self.sim:
@@ -587,6 +606,7 @@ class Runner(object):
         try:
             self.wait_controller()
             self.adopt_controller_settings()    # may refuse: nothing written yet
+            self.check_audio_device()
             self.check_sync_possible()
             # events before this point are dropped (no trial is running yet)
             self.events = hs.EventLog(self.paths["events_csv"], self.state.participant,

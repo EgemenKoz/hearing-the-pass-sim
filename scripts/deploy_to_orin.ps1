@@ -183,7 +183,7 @@ try {
 
 if ($DryRun) { Write-Host "Dry run: nothing was copied." -ForegroundColor Yellow }
 Write-Host ""
-Write-Host "Next steps (docs/reference/ROBOT.md):" -ForegroundColor Green
+Write-Host "Next steps (docs/ROBOT_SETUP.md):" -ForegroundColor Green
 Write-Host "  1. roscore + motor: .\moborobo.ps1 joystick   (NOT [2] autonomous: move_base also drives /cmd_vel)"
 Write-Host "     LiDAR:          ssh -t $OrinHost ~/mrun.sh lidar"
 Write-Host "  2. check:   ssh -t $OrinHost docker exec -it $Container bash $ContainerDir/scripts/robot_session.sh check"

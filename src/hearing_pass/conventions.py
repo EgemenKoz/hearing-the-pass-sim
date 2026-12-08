@@ -38,13 +38,17 @@ STATES = ("IDLE", "WAIT_PERSON", "APPROACH", "MESSAGE", "PASS", "CLEAR", "STOP",
 # Event names (docs/INTERFACES.md section 3.1).
 EVENTS = ("trial_request", "trial_start", "person_cross", "robot_start", "trigger",
           "chime_onset", "message_onset", "t0", "message_end", "shift_start",
-          "pass_complete", "clear", "stop", "safety_stop", "abort", "person_response",
-          "trial_end")
+          "pass_complete", "clear", "stop", "safety_stop", "abort", "audio_error",
+          "person_response", "trial_end")
 
+# no_trigger is an OUTCOME only (trial_end), never an abort reason: a walk-over or a person
+# faster than the robot ends through STOP; a controller timeout before the trigger is
+# abort{reason: timeout} + trial_end{outcome: no_trigger}.
 OUTCOMES = ("completed", "catch_done", "incomplete", "safety_stop", "abort", "no_trigger",
             "timeout")
-SAFETY_REASONS = ("protected_zone", "person_stale", "person_lost", "wall_margin")
-ABORT_REASONS = ("operator", "joystick", "timeout", "no_trigger", "request_invalid")
+SAFETY_REASONS = ("protected_zone", "person_stale", "person_lost", "wall_margin", "pose_lost",
+                  "pose_unverified")
+ABORT_REASONS = ("operator", "joystick", "timeout", "request_invalid", "controller_error")
 
 TRIGGER_MODES = ("auto", "manual")
 SHIFT_START_OPTIONS = ("message_end", "t0", "trigger")  # or a float: s after message_onset

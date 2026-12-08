@@ -17,6 +17,24 @@ walk is logged; everything simulated is labelled `SYNTHETIC`.
 > run. The right wheel stopped intermittently on 2026-12-07: fix it and re-measure the robot speed
 > before any participant (docs/ROBOT_SETUP.md).
 
+## Study day in 5 steps (the short version)
+
+Everything else in this repo supports these five commands. Details: [docs/ROBOT_SETUP.md](docs/ROBOT_SETUP.md).
+
+1. **Laptop – schedule** for participant 3 (trial order + digit codes):
+   `python scripts/make_schedule.py 3`
+2. **Laptop – copy the code to the robot:** `scripts\deploy_to_orin.ps1`
+   (roscore, motor and LiDAR must already run: `moborobo.ps1` menu [1] + `~/mrun.sh lidar`).
+3. **Robot tab 1 – tracker + pass controller:**
+   `ssh -t moborobot@192.168.137.251 docker exec -it moborobo_nav bash /root/catkin_ws/src/hearing_the_pass/scripts/robot_session.sh launch`
+4. **Robot tab 2 – the session** (Enter before each walk, code on screen, answers after it):
+   same command with `session 3` instead of `launch`.
+5. **Laptop – data and analysis:** `scripts\deploy_to_orin.ps1 -PullData`, then
+   `python analysis/compute_measures.py data_from_robot/<time>/data/P003`.
+
+Before the first participant: fix the right wheel, measure the robot speed and set it in
+`config/experiment.yaml`, record the real messages, and do the dry run (`TODO.md`).
+
 ## Documentation
 
 | document | what it covers |
@@ -169,13 +187,18 @@ Follow [docs/ROBOT_SETUP.md](docs/ROBOT_SETUP.md) step by step. In short (`RS` =
 3. Terminal A: `RS launch` (LiDAR tracker + pass controller; optional
    `audio_device:=plughw:...`, `set:="key=value ..."`).
 4. Terminal B: `RS session <participant>` – E2 presses Enter per walk, enters the answers;
-   `a` aborts. Wizard-of-Oz fallback: `trigger.mode=manual` on both, then `t`/space.
+   `a` aborts. Wizard-of-Oz fallback: `trigger.mode=manual` on both, then `t`/space (robot
+   walk: robot start, then message; catch walk: one press ends it). The runner refuses a
+   controller audio device `default` (not the USB speaker) unless `--allow-default-device`, and
+   refuses `--set` values that the controller would refuse per trial (safety envelope).
 5. After the session: `scripts\deploy_to_orin.ps1 -PullData` → `data_from_robot\<time>\`.
    Participant data is never committed (`data/`, `video/` are git-ignored).
 
 Safety: E3 holds the hardware e-stop; the F710 joystick (L1 or buttons 0–3) aborts any trial;
-the software safety layer stops for the protected zone, stale or lost person, and the wall
-margin (protocol §4, ROBOT_SETUP §4).
+the software safety layer stops for the protected zone, stale or lost person, the wall margin,
+a lost odometry pose and a missing LiDAR wall fix (`pose_unverified`); before the message the
+robot stops approaching a participant who is past `trigger.max_person_x` or has stopped near
+the goal (protocol §4, §8, ROBOT_SETUP §4).
 
 ### 5. Analysis
 
@@ -235,26 +258,27 @@ measurement), `SIM-ONLY` (illustrative, simulation only), `TEAM DECISION` (proto
 | section | what |
 |---|---|
 | `corridor` | width 1.75, length/behind (walls −2.5 … 7.5), start line x = 0, goal line x = 5, tape spacing |
-| `robot` | footprint 0.70 × 0.45, start pose, `v_robot` / `v_robot_limit` (measured; never hard-coded), acceleration and braking, pass offset, shift / return durations, `ahead_margin`, `stop_x`, wall margin, turn-rate limit, control rate |
-| `trigger` | `mode` auto (LiDAR) / manual (Wizard-of-Oz), `start_trigger_x`, `trigger_gap`, `shift_start`, `max_person_x`, catch end, timeouts |
+| `robot` | footprint 0.70 × 0.45, start pose, `v_robot` / `v_robot_limit` (measured; never hard-coded), acceleration and braking, pass offset, shift / return durations (2.5 s), `ahead_margin`, `stop_x`, wall margin, turn-rate limit, actuation lag (measure), control rate |
+| `trigger` | `mode` auto (LiDAR) / manual (Wizard-of-Oz), `start_trigger_x`, `trigger_gap`, `shift_start`, `max_person_x` (4.4), stopped-person halt, catch end, timeouts |
 | `safety` | protected zone (front / side / rear), max person age, joystick abort |
 | `person` | radius 0.275 (used by the controller, the LiDAR tracker and B4) |
 | `person_sim` | SIM-ONLY reactive person: speed, latency, response per message, wrong side, slowing |
 | `audio` | mode (log / aplay), USB speaker device, manifest, volume note |
 | `tracking` | RS-16 topic and mount, height band, clustering, wall fit |
-| `robot_pose` | ground truth (sim) or odometry + wall correction (robot) |
+| `robot_pose` | ground truth (sim) or odometry + wall correction (robot), wall-fix timeout |
 | `session` | blocks, walks per block, code display time, data folder |
 | `analysis` | person source, B1 window, B2–B6 thresholds, lane half width, bootstrap |
 
 Overrides: `--set section.key=value` on every script (`run_session.py`, `make_corridor.py`,
 sweeps, demo) and `set:="key=value ..."` on the launch files. They are recorded in
-`session.json`. The controller refuses per-trial overrides of the safety envelope. Unknown keys
-are refused.
+`session.json`. The controller refuses per-trial overrides of the safety envelope
+(`trial_logic.PROTECTED_KEYS`, `safety.*`); `run_session.py` applies the same rule before the
+first walk, so such values go on the controller launch (`set:=...`). Unknown keys are refused.
 
 ## Tests
 
 ```bash
-python -m pytest -q          # no ROS needed; 599 passed, 1 xfailed on 2026-12-08 (Windows, Python 3.14)
+python -m pytest -q          # no ROS needed; 637 passed, 1 xfailed on 2026-12-08 (Windows, Python 3.14)
 ```
 
 The `xfail` is `test_shipped_config_gives_a_valid_pass_for_every_stimulus`: it documents that

@@ -15,9 +15,12 @@
     scripts/robot_session.sh launch
     scripts/robot_session.sh launch audio_device:=plughw:CARD=Device,DEV=0
     scripts/robot_session.sh launch set:="trigger.mode=manual"     # Wizard-of-Oz trigger
-    scripts/robot_session.sh launch person_source:=none set:="trigger.mode=manual"  # no tracker
+    scripts/robot_session.sh launch person_source:=none set:="trigger.mode=manual"  # no person
+      (the tracker still runs for the wall fit, robot_pose.wall_correction: the controller refuses
+      robot walks without a recent wall fix. Without a working LiDAR: tracker:=false and
+      set:="trigger.mode=manual robot_pose.wall_correction=false", odometry-only lateral pose)
   Then, in a second terminal: scripts/robot_session.sh session <participant> (run_session.py).
-  Docs: docs/reference/ROBOT.md
+  Docs: docs/ROBOT_SETUP.md
 -->
 <launch>
   <arg name="config"        default="$(find moborobo_hri)/config/experiment.yaml" />
@@ -33,9 +36,10 @@
   <!-- empty = tracking.cloud_topic from the config -->
   <arg name="cloud_topic"   default="" />
 
+  <!-- the tracker also provides the wall fit (/hri/wall_pose), so it runs for every
+       person_source; with person_source none the controller ignores its /person_pose -->
   <group if="$(arg tracker)">
-  <node if="$(eval arg('person_source') == 'topic')"
-        name="lidar_person_tracker" pkg="moborobo_hri" type="lidar_person_tracker.py"
+  <node name="lidar_person_tracker" pkg="moborobo_hri" type="lidar_person_tracker.py"
         output="screen" required="false">
     <param name="config" value="$(arg config)" />
     <param name="set"    value="$(arg set)" />

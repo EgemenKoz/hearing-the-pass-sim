@@ -28,14 +28,15 @@ Private parameters (defaults in brackets; numbers of the experiment come from th
   ~manifest           stimuli manifest [config audio.manifest]
   ~cmd_vel_topic      [/cmd_vel]      ~odom_topic [config robot_pose.odom_topic]
   ~robot_model        [moborobo]      ~person_model [person_kinematic]
-  ~odom_timeout_s     pose counts as lost when odometry is older than this [0.5]
-  ~brake_lookahead_s  actuation latency used for the stop_x braking [0.0]
+  ~odom_timeout_s     pose counts as lost when odometry is older than this [0.25]; must stay
+                      above two /odom periods (check: rostopic hz /odom)
+  ~brake_lookahead_s  actuation latency used for the stop_x braking [config robot.actuation_lag_s]
   ~k_cross ~k_heading path-follower gains [1.0, 3.0]
   ~events_backup      also write <out_dir>/events_trial_##.jsonl [true]
   ~start_check_tol    robot trials with odometry and a base_link person (LiDAR): refuse the
                       request when the participant (on the start line) is closer than
                       corridor.start_x - robot.start_x - tol, i.e. the robot stands ahead of its
-                      start mark [0.3]; <= 0 disables the check
+                      start mark [0.15]; <= 0 disables the check
   ~allow_safety_overrides  let /hri/trial_request overrides change robot.v_robot_limit,
                       safety.*, stop_x, ... (never on the real robot) [false]
   ~person_holdoff_s   ignore /person_pose stamped earlier than trial start + this
@@ -43,7 +44,13 @@ Private parameters (defaults in brackets; numbers of the experiment come from th
   ~future_stamp_tol   reject /person_pose stamped further than this in the future [0.05]
 
 Person estimates in base_link are transformed with the robot pose interpolated at the
-measurement time (header.stamp), from a 1 s pose history. Ctrl+C / SIGTERM: zeros are streamed on
+measurement time (header.stamp), from a 1 s pose history. Wall fixes (/hri/wall_pose, JSON with
+the scan stamp) are applied the same way: correction = robot_pose.wall_gain x (fit - pose at the
+scan time). With robot_pose.wall_correction (odometry pose), a robot trial is refused when no
+wall fix arrived in the last robot_pose.wall_fix_timeout_s, and the robot safety-stops
+(pose_unverified) when none arrives for that long while it moves; trial_end.wall_fixes reports
+the count and the corrections. /hri/abort text "timeout" (the runner's trial timeout) is logged as
+abort reason timeout / outcome timeout; any other text as reason operator with the text as detail. Ctrl+C / SIGTERM: zeros are streamed on
 /cmd_vel for 0.5 s and the running trial is aborted before the node shuts down; any exception in
 the control loop does the same (abort reason controller_error) and the node keeps running.
 
@@ -66,7 +73,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 import rospy  # noqa: E402
 import rospy.exceptions  # noqa: E402
-from geometry_msgs.msg import PointStamped, Pose2D, Twist  # noqa: E402
+from geometry_msgs.msg import PointStamped, Twist  # noqa: E402
 from nav_msgs.msg import Odometry  # noqa: E402
 from sensor_msgs.msg import Joy  # noqa: E402
 from std_msgs.msg import Empty, String  # noqa: E402
@@ -76,7 +83,8 @@ from hearing_pass.audio import AudioError, AudioPlayer  # noqa: E402
 from hearing_pass.config import ConfigError, get, load_config, parse_set_args, validate  # noqa: E402
 from hearing_pass.trial_logic import (JoyAbortMonitor, OdomPoseTracker,  # noqa: E402
                                       PassStateMachine, PersonEstimate, PoseHistory,
-                                      person_to_corridor, start_placement_problem)
+                                      external_abort, person_to_corridor,
+                                      start_placement_problem)
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 CORRIDOR_FRAMES = ("corridor", "world")
@@ -136,7 +144,7 @@ class PassControllerNode(object):
                          "name from aplay -L> and check with robot_session.sh sound.")
         self.robot_model = rospy.get_param("~robot_model", "moborobo")
         self.person_model = rospy.get_param("~person_model", "person_kinematic")
-        self.odom_timeout = float(rospy.get_param("~odom_timeout_s", 0.5))
+        self.odom_timeout = float(rospy.get_param("~odom_timeout_s", 0.25))
         self.events_backup = bool(rospy.get_param("~events_backup", True))
         if self.person_source not in ("topic", "sim_script", "sim_model", "none"):
             raise ValueError("~person_source must be topic|sim_script|sim_model|none")
@@ -148,7 +156,16 @@ class PassControllerNode(object):
             rospy.logerr("~person_source none on the robot: NO person-based safety (protected "
                          "zone, lost person). Only the operator (joystick / e-stop) protects the "
                          "participant. The pass completes at the fixed x goal_x + ahead_margin.")
-        self.start_check_tol = float(rospy.get_param("~start_check_tol", 0.3))
+        self.start_check_tol = float(rospy.get_param("~start_check_tol", 0.15))
+        self.wall_gain = float(get(self.cfg, "robot_pose.wall_gain", 0.0))
+        self.wall_correction = bool(get(self.cfg, "robot_pose.wall_correction", False))
+        wft = get(self.cfg, "robot_pose.wall_fix_timeout_s", None)
+        self.wall_fix_timeout = (float(wft) if (self.pose_source == "odom" and self.wall_correction
+                                                and wft is not None) else None)
+        if self.pose_source == "odom" and not self.wall_correction:
+            rospy.logwarn("robot_pose.wall_correction is false: the lateral pose (wall margin "
+                          "check, path) is odometry only; a 1 deg placement error is ~9 cm at "
+                          "x = 5 m")
         self.future_stamp_tol = float(rospy.get_param("~future_stamp_tol", 0.05))
         rate = float(get(self.cfg, "tracking.rate", 10.0) or 10.0)
         holdoff = rospy.get_param("~person_holdoff_s",
@@ -165,10 +182,12 @@ class PassControllerNode(object):
             self.cfg, audio=self.audio, require_person=(self.person_source != "none"),
             k_cross=float(rospy.get_param("~k_cross", 1.0)),
             k_heading=float(rospy.get_param("~k_heading", 3.0)),
-            brake_lookahead_s=float(rospy.get_param("~brake_lookahead_s", 0.0)),
+            brake_lookahead_s=float(rospy.get_param(
+                "~brake_lookahead_s", get(self.cfg, "robot.actuation_lag_s", 0.0) or 0.0)),
             stimuli=None if self.manifest is None else list(self.manifest.stimuli.values()),
             allow_safety_overrides=bool(rospy.get_param("~allow_safety_overrides", False)),
-            person_holdoff_s=float(holdoff), future_stamp_tol=self.future_stamp_tol)
+            person_holdoff_s=float(holdoff), future_stamp_tol=self.future_stamp_tol,
+            wall_fix_timeout_s=self.wall_fix_timeout)
 
         self.lock = threading.Lock()
         self.requests = []
@@ -183,8 +202,8 @@ class PassControllerNode(object):
         self.person_model_pose = None
         self.odom = None             # (x, y, yaw, v, t_rx)
         self.tracker = OdomPoseTracker()
-        self.wall_gain = float(get(self.cfg, "robot_pose.wall_gain", 0.0))
-        self.wall_correction = bool(get(self.cfg, "robot_pose.wall_correction", False))
+        self.last_wall_stamp = None  # scan stamp of the newest good wall fit received
+        self.wall_fixes = []         # fused fixes (stamp, dy, dyaw), handed to the sm in the loop
         self.human = ScriptedHuman() if self.person_source == "sim_script" else None
         self.writer = None
         self.backup = None
@@ -207,7 +226,7 @@ class PassControllerNode(object):
                                              get(self.cfg, "robot_pose.odom_topic", "/odom")),
                              Odometry, self.on_odom, queue_size=20)
             if self.wall_correction:
-                rospy.Subscriber("/hri/wall_pose", Pose2D, self.on_wall, queue_size=5)
+                rospy.Subscriber("/hri/wall_pose", String, self.on_wall, queue_size=5)
         if self.pose_source == "sim_truth" or self.person_source == "sim_model":
             from gazebo_msgs.msg import ModelStates
             rospy.Subscriber("/gazebo/model_states", ModelStates, self.on_model_states,
@@ -253,8 +272,9 @@ class PassControllerNode(object):
             self.requests.append(req)
 
     def on_abort(self, msg):
+        reason, detail = external_abort(msg.data)
         with self.lock:
-            self.aborts.append(("operator", msg.data))
+            self.aborts.append((reason, detail))
 
     def on_manual(self, _msg):
         with self.lock:
@@ -294,11 +314,28 @@ class PassControllerNode(object):
                 self.pose_hist.add(t, self.tracker.update(self.odom[:3]))
 
     def on_wall(self, msg):
-        if msg.x <= 0.0:
+        fit = iof.parse_wall_pose(msg.data)
+        if fit is None or fit["quality"] <= 0.0:
+            return
+        rx = rospy.get_time()
+        if fit["stamp"] > rx + self.future_stamp_tol:
+            rospy.logerr_throttle(2.0, "/hri/wall_pose stamped %.3f s in the future: dropped"
+                                  % (fit["stamp"] - rx))
             return
         with self.lock:
-            if self.tracker.pose is not None and self.sm.running:
-                self.tracker.fuse_wall(msg.y, msg.theta, self.wall_gain)
+            if self.last_wall_stamp is None or fit["stamp"] > self.last_wall_stamp:
+                self.last_wall_stamp = fit["stamp"]
+            if self.tracker.pose is None or not self.sm.running:
+                return
+            # correction against the pose AT THE SCAN TIME (latency compensation); a scan older
+            # than the pose history (or from before the odometry reset) is not used
+            ref = self.pose_hist.at(fit["stamp"]) if len(self.pose_hist) else None
+            if ref is None or fit["stamp"] < (self.sm.t_start or 0.0):
+                return
+            d = self.tracker.fuse_wall(fit["y"], fit["yaw"], self.wall_gain, ref_pose=ref)
+            if d is not None:
+                self.pose_hist.shift(d[0], d[1])
+                self.wall_fixes.append((fit["stamp"], d[0], d[1]))   # -> sm in step_once
 
     def on_model_states(self, m):
         now = rospy.get_time()
@@ -369,13 +406,18 @@ class PassControllerNode(object):
         problems = [] if out_dir else ["out_dir missing: nowhere to write the trial file"]
         with self.lock:
             joy_held = self.joy.held
+            self.wall_fixes = []                 # fused into the previous trial's pose
         if joy_held:
             problems.append("joystick takeover button held (L1 / buttons 0-3): release it "
                             "before the trial")
         problems += self._placement_problems(now, req)
+        problems += self._wall_fix_problems(now, req)
         events = self.sm.start(now, req, entry, placeholder=placeholder, extra_params=extra,
                                problems=problems)
         if self.sm.running:
+            with self.lock:
+                if self.last_wall_stamp is not None:
+                    self.sm.note_wall_fix(self.last_wall_stamp)   # alive before the start
             if self.person_source == "sim_script":
                 self.human = ScriptedHuman()          # re-read /corridor/human every trial
             if self.pose_source == "odom":
@@ -420,6 +462,22 @@ class PassControllerNode(object):
             rel_x = pm[1]
         prob = start_placement_problem(rel_x, self.cfg, self.start_check_tol)
         return [] if prob is None else [prob]
+
+    def _wall_fix_problems(self, now, req):
+        """Robot trial on odometry + wall correction: refuse it without a recent wall fix (the
+        lateral pose and the wall_margin check depend on it; a placement heading error of 1 deg
+        alone is ~9 cm at x = 5 m)."""
+        if (self.wall_fix_timeout is None or not isinstance(req, dict)
+                or req.get("type") != "robot"):
+            return []
+        with self.lock:
+            last = self.last_wall_stamp
+        if last is not None and now - last <= self.wall_fix_timeout:
+            return []
+        return ["no LiDAR wall fix in the last %.1f s (robot_pose.wall_correction): is "
+                "lidar_person_tracker running with tracking.wall_fit true, and does it see both "
+                "walls? (%s)" % (self.wall_fix_timeout, "none received" if last is None else
+                                 "last %.1f s ago" % (now - last))]
 
     def zero_stream(self, duration=ZERO_STREAM_S):
         """Publish zero Twists for ``duration`` s with wall-clock sleeps (works while rospy is
@@ -488,6 +546,9 @@ class PassControllerNode(object):
             aborts, self.aborts = self.aborts, []
             n_manual, self.manual_triggers = self.manual_triggers, 0
             joy_held = self.joy.held
+            fixes, self.wall_fixes = self.wall_fixes, []
+        for stamp, dy, dyaw in fixes:
+            self.sm.note_wall_fix(stamp, dy, dyaw)
         for req in requests:
             if self.sm.running:
                 rospy.logwarn("trial %s still running: request ignored", self.sm.trial_id)

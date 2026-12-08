@@ -148,6 +148,45 @@ Plainly:
 - **P walks** end in a safety stop in most cells (`S`/`s` in the third letter): the P response is small and random in side, and the narrow corridor requires ≥ 0.10 m of movement (§3.2). This is a property of the 1.75 m corridor, not of the code.
 - A `trigger_gap` ≥ the starting gap (3.0 m with the robot at −2.0 and `start_trigger_x` 1.0) makes the message play when the robot starts from rest, 3 m behind; the sweep then shows C for many speeds, but that is a different paradigm (message long before the pass), not an overtaking pass.
 
+**Re-run after FINAL-FIX (2026-12-08)**, same method, with the config changes of that fix
+(`robot.shift_duration` / `return_duration` 1.5 → 2.5 s for the swept wall clearance,
+`trigger.max_person_x` goal_x → 4.4, new stopped-person halt `trigger.stopped_halt_x` 4.0):
+
+Shipped config (`shift_start` message_end, gap 2.0, front 0.8), I_R, A_L:
+
+| v_robot \ v_h | 0.3 | 0.4 | 0.5 | 0.6 | 0.7 | 0.8 | 0.9 | 1.0 | 1.1 | 1.2 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0.60 | Ss | gg | NN | NN | NN | NN | NN | NN | NN | NN |
+| 0.80 | ss | ss | Ss | NN | NN | NN | NN | NN | NN | NN |
+| 1.00 | ss | ss | ss | ss | NN | NN | NN | NN | NN | NN |
+| 1.20 | ss | ss | ss | ss | NN | NN | NN | NN | NN | NN |
+| 1.50 | ss | ss | ss | ss | ss | NN | NN | NN | NN | NN |
+
+`--set trigger.shift_start=trigger`, gap 2.0, I_R, A_L, P_R:
+
+| v_robot \ v_h | 0.3 | 0.4 | 0.5 | 0.6 | 0.7 | 0.8 | 0.9 | 1.0 | 1.1 | 1.2 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0.55 | CCS | NNN | NNN | NNN | NNN | NNN | NNN | NNN | NNN | NNN |
+| 0.80 | CCS | CCS | ggS | NNN | NNN | NNN | NNN | NNN | NNN | NNN |
+| 1.00 | sss | CCS | CCS | ggS | NNN | NNN | NNN | NNN | NNN | NNN |
+| 1.20 | sss | sss | sss | sss | NNN | NNN | NNN | NNN | NNN | NNN |
+| 1.50 | sss | sss | sss | sss | sss | NNN | NNN | NNN | NNN | NNN |
+
+`--set trigger.shift_start=trigger --set trigger.trigger_gap=2.5`, I_R, A_L, P_R:
+
+| v_robot \ v_h | 0.3 | 0.4 | 0.5 | 0.6 | 0.7 | 0.8 | 0.9 | 1.0 | 1.1 | 1.2 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0.55 | CCS | CCS | NNN | NNN | NNN | NNN | NNN | NNN | NNN | NNN |
+| 0.80 | CCS | CCS | CCS | NNN | NNN | NNN | NNN | NNN | NNN | NNN |
+| 1.00 | CCS | CCS | CCS | ggS | NNN | NNN | NNN | NNN | NNN | NNN |
+| 1.20 | CCS | CCS | CCS | CgS | ggS | NNN | NNN | NNN | NNN | NNN |
+| 1.50 | sss | sss | sss | CCS | ggS | ggS | NNN | NNN | NNN | NNN |
+
+The conclusions above hold: the shipped config gives no `C`; with `shift_start: trigger` and
+gap 2.5 the 0.8 m/s robot completes I and A for walkers ≤ 0.5 m/s; walking ≥ 0.7 m/s never
+fits. The longer 2.5 s shift needs more room behind a slow walker at higher robot speeds
+(`s` for 1.2-1.5 m/s at gap 2.0).
+
 ### 3.6 Decision needed (team)
 
 Before the dry run, choose a combination that gives `C` for I and A at the walking speed participants will actually have, then re-run both sweeps with the measured robot speed and record the choice here:
@@ -155,7 +194,12 @@ Before the dry run, choose a combination that gives `C` for I and A at the walki
 1. **Slower walking task** (e.g. the tray with two cups of water, a "relaxed pace" instruction): only helps if it brings walking down to ≤ 0.5 m/s, which is slow. Measure it in the pilot (§6 step 3).
 2. **Faster robot**: requires raising `max_motor_rpm` / `MXRPM` (hardware and safety decision) and fixing the right wheel. Alone it does not fix the 1.0 m/s case (§3.5).
 3. **Different geometry**: robot starts closer or already moving, longer section, or a different trigger rule. Any change must be checked with `scripts/controller_sweep.py` (not only the kinematic model).
-4. Set `trigger.shift_start: trigger` (or a small fixed delay), and `robot.shift_duration` / `return_duration` ≥ 2.5 s; re-check the wall clearance.
+4. Set `trigger.shift_start: trigger` (or a small fixed delay). `robot.shift_duration` /
+   `return_duration` are 2.5 s since FINAL-FIX; `config.validate` estimates the swept wall
+   clearance with the controller's follower, `robot.max_w` and the measured
+   `robot.actuation_lag_s` (refused below `wall_margin_min / 2`, warned below
+   `wall_margin_min`: 0.078 m with the shipped values). Measure the lag, and lengthen the
+   durations for a slower robot.
 
 Until then the shipped config is **not** a study configuration. The SYNTHETIC demo uses SIM-ONLY overrides (`robot.v_robot=1.2 robot.v_robot_limit=1.2 trigger.shift_start=trigger trigger.trigger_gap=2.5 person_sim.v_h=0.5`) only to exercise the pipeline.
 
@@ -188,7 +232,7 @@ Checklist (complete before every session):
 - [ ] Sync event: at the start of each block `run_session.py` plays the sync chime on the robot speaker while the phone records, so video and logs can be aligned (`tracking/sync.py`).
 - [ ] Printed or tablet forms F1–F4, consent form, digit-code list, tray with cups (if the tray task is chosen, §3.6).
 
-Person position on the robot: the RS-16 LiDAR (`scripts/lidar_person_tracker.py` → `/person_pose`) gives the automatic start and message trigger (`trigger.mode: auto`) and feeds the safety layer. **Wizard-of-Oz fallback** (`trigger.mode: manual`): if the LiDAR estimate is unreliable, E2 presses `t`/space (first press = robot start, second = message). Use one mode for the whole session and record it (it is in `session.json`). The tracker keeps running for the safety layer.
+Person position on the robot: the RS-16 LiDAR (`scripts/lidar_person_tracker.py` → `/person_pose`) gives the automatic start and message trigger (`trigger.mode: auto`) and feeds the safety layer. **Wizard-of-Oz fallback** (`trigger.mode: manual`): if the LiDAR estimate is unreliable, E2 presses `t`/space (robot walk: first press = robot start, second = message; **catch walk: one press ends the walk** when the participant stands at the goal line; without a person estimate this press is the only way a catch walk ends before the trial timeout). Use one mode for the whole session and record it (it is in `session.json`). The tracker keeps running for the safety layer and the wall fit (robot walks are refused without a recent LiDAR wall fix).
 
 Technical dry run (without participants, after any change to the robot, corridor or config): 10 passes per side with a team member walking the protocol pace, through `run_session.py` with a test participant ID. Check that the message triggers within ±0.2 s / ±15 cm of the target gap, that the path is repeatable (lateral spread of the robot path < 5 cm), that left and right are mirror images, and that the safety stop, the joystick abort and the e-stop work (docs/ROBOT_SETUP.md §3).
 
@@ -223,7 +267,7 @@ Standard instruction (E1, before Block 1): "Please walk at a relaxed pace from t
 
 ## 8. Stop and abort rules
 
-The robot is stopped if any of these occurs: the person enters the protected zone around the robot (`safety_stop`); tracking is lost or stale; the participant asks to stop or shows discomfort (E3 e-stop or joystick abort); an unexpected obstacle; the robot comes within the wall margin. The outcome is logged with its reason.
+The robot is stopped if any of these occurs: the person enters the protected zone around the robot (`safety_stop`); tracking is lost or stale; the robot pose is lost or no longer verified by the LiDAR wall fit (`pose_lost`, `pose_unverified`); the participant asks to stop or shows discomfort (E3 e-stop or joystick abort); an unexpected obstacle; the robot comes within the wall margin. Before the message, the robot also stops approaching (outcome `no_trigger`, no message) once the participant is past `trigger.max_person_x` (4.4 m) or has stopped at or after `trigger.stopped_halt_x` (4.0 m). The outcome is logged with its reason.
 
 - A **pass outcome after the message** (`safety_stop`, `incomplete`, `abort` after t0) is a result, not an exclusion: in the 1.75 m corridor whether the robot can pass depends on the participant's response (§3.2). B1 is analysed whenever t0 exists and the camera track covers the window; outcomes are reported per message.
 - A walk without a message (`no_trigger`, `timeout`, safety stop before t0) has no B1. Robot walks without B1 may be repeated at the end of the block if time allows (logged as repeats, `repeat_of`); only the first eligible attempt of a scheduled trial is analysed.

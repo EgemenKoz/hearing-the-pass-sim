@@ -325,6 +325,33 @@ def event_from_json(text: str) -> dict:
     return ev
 
 
+# --------------------------------------------------------------------------- /hri/wall_pose
+
+def wall_pose_json(stamp, y, yaw, quality, width=None) -> str:
+    """``/hri/wall_pose`` payload (std_msgs/String, INTERFACES section 3): the LiDAR wall fit of
+    one scan, ``{"stamp": <scan time s>, "y": <robot y m>, "yaw": <robot yaw rad>,
+    "quality": 0..1, "width": <measured corridor width m or null>}`` (corridor frame)."""
+    return json.dumps({"stamp": float(stamp), "y": float(y), "yaw": float(yaw),
+                       "quality": float(quality),
+                       "width": None if width is None else float(width)},
+                      sort_keys=True, separators=(",", ":"))
+
+
+def parse_wall_pose(text):
+    """``/hri/wall_pose`` payload -> dict with float ``stamp, y, yaw, quality`` (``width`` may
+    be None), or None when the text is not a valid wall fit."""
+    try:
+        d = json.loads(text)
+        out = {k: float(d[k]) for k in ("stamp", "y", "yaw", "quality")}
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return None
+    if not all(math.isfinite(v) for v in out.values()) or out["stamp"] <= 0.0:
+        return None
+    w = d.get("width")
+    out["width"] = None if w is None else float(w)
+    return out
+
+
 def event_extra(ev: dict) -> dict:
     """The extra fields of an event (everything but t, trial_id, event)."""
     return {k: v for k, v in ev.items() if k not in _EVENT_BASE_KEYS}
