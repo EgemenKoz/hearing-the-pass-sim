@@ -262,14 +262,22 @@ def swept_wall_clearance(cfg, n: int = 400) -> float:
     from .geometry import rect_wall_clearance
     from .profiles import PassPlan
 
-    plan = PassPlan.from_config(cfg, "R")
-    plan.begin_shift(0.0)
-    plan.begin_return(plan.x_shift_end)
-    xs = np.linspace(0.0, plan.x_return_end, n)
-    y, dy = plan.ref(xs)
-    c = rect_wall_clearance(xs, y, np.arctan(dy), float(get(cfg, "robot.length")),
-                            float(get(cfg, "robot.width")), float(get(cfg, "corridor.width")))
-    return float(np.min(c))
+    rx = float(get(cfg, "corridor.right_extra", 0.0) or 0.0)
+    worst = None
+    for side in ("L", "R"):
+        plan = PassPlan.from_config(cfg, side)
+        plan.begin_shift(0.0)
+        plan.begin_return(plan.x_shift_end)
+        xs = np.linspace(0.0, plan.x_return_end, n)
+        y, dy = plan.ref(xs)
+        if side == "R":
+            y = y + rx / 2.0               # asymmetric corridor: shift into the symmetric frame
+        c = rect_wall_clearance(xs, y, np.arctan(dy), float(get(cfg, "robot.length")),
+                                float(get(cfg, "robot.width")),
+                                float(get(cfg, "corridor.width")) + (rx if side == "R" else 0.0))
+        m = float(np.min(c))
+        worst = m if worst is None else min(worst, m)
+    return worst
 
 
 def validate(cfg, allow_over_limit: bool = False):
@@ -315,6 +323,17 @@ def validate(cfg, allow_over_limit: bool = False):
         errors.append("robot-wall gap at offset is %.3f m < robot.wall_margin_min %.3f m "
                       "(corridor.width %.3f, robot.offset %.3f, robot.width %.3f)"
                       % (wall_gap, num("robot.wall_margin_min"), width, offset, r_wid))
+    right_extra = float(get(cfg, "corridor.right_extra", 0.0) or 0.0)
+    off_r = get(cfg, "robot.offset_right", None)
+    if right_extra < 0.0 or right_extra > 0.5:
+        errors.append("corridor.right_extra must be in [0, 0.5] m, got %r" % right_extra)
+    if off_r is not None:
+        gap_r = half + right_extra - float(off_r) - r_wid / 2.0
+        if gap_r < num("robot.wall_margin_min"):
+            errors.append("robot-wall gap at robot.offset_right is %.3f m < robot.wall_margin_min "
+                          "%.3f m (corridor.width %.3f + right_extra %.3f, offset_right %.3f)"
+                          % (gap_r, num("robot.wall_margin_min"), width, right_extra,
+                             float(off_r), ))
     if abs(num("robot.start_y")) + r_wid / 2.0 > half:
         errors.append("robot start pose outside the corridor (robot.start_y)")
     if radius > half:
@@ -411,7 +430,8 @@ def validate(cfg, allow_over_limit: bool = False):
     from .trial_logic import WALL_STOP_FRACTION, follower_wall_clearance  # local: circular
     lag = get(cfg, "robot.actuation_lag_s", 0.0)
     lag = float(lag) if _is_number(lag) and lag > 0 else 0.0
-    tracked = follower_wall_clearance(cfg, lag_s=lag)
+    tracked = min(follower_wall_clearance(cfg, lag_s=lag, side="L"),
+                  follower_wall_clearance(cfg, lag_s=lag, side="R"))
     margin = num("robot.wall_margin_min")
     sharp = ("with the path follower (robot.max_w %.2f rad/s) and robot.actuation_lag_s %.2f s "
              "the robot corners come within %.3f m of a wall during the shift / return (static "

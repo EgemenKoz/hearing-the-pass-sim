@@ -28,6 +28,7 @@ def main():
     ap.add_argument("--n", type=int, default=5)
     ap.add_argument("--out", default="/tmp/wall_diag.npz")
     ap.add_argument("--topic", default="/rslidar_points")
+    ap.add_argument("--width", type=float, default=None, help="corridor width (default: config)")
     a = ap.parse_args(rospy.myargv()[1:])
     cfg = load_config()
     params = TrackerParams.from_config(cfg)
@@ -52,14 +53,15 @@ def main():
     rospy.Subscriber(a.topic, PointCloud2, cb, queue_size=2)
     if not done.wait(20.0):
         sys.exit("only %d clouds in 20 s on %s" % (len(got), a.topic))
-    W = p.corridor_width
+    W = a.width or p.corridor_width
     print("corridor.width %.2f  mount %s  z band %.2f..%.2f  wall_x_range %.1f  band %.2f"
           % (W, p.mount, p.z_min, p.z_max, p.wall_x_range, p.wall_band))
     for i, xyz in enumerate(got):
         pts, n_in = tr.preprocess(xyz)
         f = fit_walls(pts[:, :2], W, prior=None, band=p.wall_band,
                       x_range=(-p.wall_x_range, p.wall_x_range),
-                      min_wall_points=p.min_wall_points, yaw_search=p.wall_yaw_search)
+                      min_wall_points=p.min_wall_points, yaw_search=p.wall_yaw_search,
+                      anchor=p.wall_anchor)
         d = f.as_dict()
         if f.ok:
             q_n = min(1.0, min(f.n_left or 10 ** 9, f.n_right or 10 ** 9) / (2.0 * p.min_wall_points))
@@ -75,8 +77,25 @@ def main():
                      f.quality, q_n, q_rms, q_w, q_par))
         else:
             print("scan %d: fit failed: %s" % (i, d))
+    ys = []
+    for xyz in got:
+        pts, _ = tr.preprocess(xyz)
+        f = fit_walls(pts[:, :2], W, band=p.wall_band, x_range=(-p.wall_x_range, p.wall_x_range),
+                      min_wall_points=p.min_wall_points, yaw_search=p.wall_yaw_search,
+                      anchor=p.wall_anchor)
+        if f.ok:
+            ys.append((f.y, math.degrees(f.yaw), f.quality, f.width or 0.0))
+    if ys:
+        y = np.array(ys)
+        print("SUMMARY %d scans: y %.3f..%.3f (sd %.3f)  yaw %.1f..%.1f deg  q %.2f..%.2f "
+              "(%.0f%% >= %.2f)  width %.3f..%.3f" % (
+                  len(y), y[:, 0].min(), y[:, 0].max(), y[:, 0].std(), y[:, 1].min(),
+                  y[:, 1].max(), y[:, 2].min(), y[:, 2].max(),
+                  100.0 * (y[:, 2] >= p.wall_q_min).mean(), p.wall_q_min, y[:, 3].min(),
+                  y[:, 3].max()))
     pts, _ = tr.preprocess(got[-1])
-    np.savez_compressed(a.out, base=pts, raw=got[-1])
+    np.savez_compressed(a.out, base=pts, raw=got[-1],
+                        **{"raw_%02d" % i: xyz for i, xyz in enumerate(got)})
     print("saved %s" % a.out)
 
 

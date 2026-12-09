@@ -83,6 +83,7 @@ from std_msgs.msg import Empty, String  # noqa: E402
 from hearing_pass import io_formats as iof  # noqa: E402
 from hearing_pass.audio import AudioError, AudioPlayer  # noqa: E402
 from hearing_pass.audio_remote import RemoteAudioServer  # noqa: E402
+from hearing_pass.home_drive import HomeDriveParams, home_drive_cmd  # noqa: E402
 from hearing_pass.config import ConfigError, get, load_config, parse_set_args, validate  # noqa: E402
 from hearing_pass.trial_logic import (JoyAbortMonitor, OdomPoseTracker,  # noqa: E402
                                       PassStateMachine, PersonEstimate, PoseHistory,
@@ -214,11 +215,17 @@ class PassControllerNode(object):
         self.n_errors = 0
         self._zeros_sent = False
         self.robot = None            # (x, y, yaw, v, t_rx) sim_truth
+        self._odom_ref = None        # (t, x, y): speed from the position when /odom has no twist
+        self._odom_v_pos = 0.0
         self.person_msg = None       # (frame, x, y, stamp)
         self.person_model_pose = None
         self.odom = None             # (x, y, yaw, v, t_rx)
         self.tracker = OdomPoseTracker()
         self.last_wall_stamp = None  # scan stamp of the newest good wall fit received
+        self.last_wall_fit = None    # (stamp, y, yaw) corridor frame, for the start-pose check
+        # robot trial refused unless the wall fit puts the robot on its start mark (y, heading)
+        self.start_y_tol = float(rospy.get_param("~start_y_tol", 0.10))
+        self.start_yaw_tol = math.radians(float(rospy.get_param("~start_yaw_tol_deg", 5.0)))
         self.wall_fixes = []         # fused fixes (stamp, dy, dyaw), handed to the sm in the loop
         self.human = ScriptedHuman() if self.person_source == "sim_script" else None
         self.writer = None
@@ -232,6 +239,17 @@ class PassControllerNode(object):
         rospy.Subscriber("/hri/trial_request", String, self.on_request, queue_size=10)
         rospy.Subscriber("/hri/abort", String, self.on_abort, queue_size=10)
         rospy.Subscriber("/hri/manual_trigger", Empty, self.on_manual, queue_size=10)
+        # operator test console (scripts/operator_console.py): side chosen at the message
+        # trigger ("L"/"R" = side + trigger), home pose save / drive back to it
+        self.manual_sides = []
+        self.home_cmds = []
+        self.home_wall = None
+        self.home = self._load_home()
+        self.home_phase = None           # None = idle, else "drive" / "align"
+        self.home_t0 = None
+        self.home_params = HomeDriveParams()
+        rospy.Subscriber("/hri/manual_side", String, self.on_manual_side, queue_size=10)
+        rospy.Subscriber("/hri/home", String, self.on_home, queue_size=10)
         # sync chime / test sound through the controller's player (remote mode: the laptop);
         # request {"id", "kind": "sync_chime" | "test"} -> /hri/audio_status {"id", "played", ...}
         self.pub_audio_status = rospy.Publisher("/hri/audio_status", String, queue_size=5)
@@ -296,6 +314,126 @@ class PassControllerNode(object):
         with self.lock:
             self.aborts.append((reason, detail))
 
+    def on_manual_side(self, msg):
+        with self.lock:
+            self.manual_sides.append(str(msg.data).strip().upper()[:1])
+
+    def on_home(self, msg):
+        with self.lock:
+            self.home_cmds.append(str(msg.data).strip().lower())
+
+    HOME_FILE = os.path.expanduser("~/.ros/hri_home_pose.json")
+
+    def _load_home(self):
+        try:
+            with open(self.HOME_FILE) as f:
+                d = json.load(f)
+            home = (float(d["x"]), float(d["y"]), float(d["yaw"]))
+            self.home_wall = (None if d.get("wall_y") is None
+                              else (float(d["wall_y"]), float(d["wall_yaw"])))
+            return home
+        except Exception:
+            self.home_wall = None
+            return None
+
+    def _home_status(self, text, **kw):
+        d = {"event": "home", "text": text}
+        d.update(kw)
+        rospy.loginfo("home: %s", text)
+        self.pub_events.publish(String(data=json.dumps(d)))
+
+    def _home_relative_pose(self, now, odom):
+        """Pose relative to HOME in the home's corridor-aligned frame. Along the corridor from
+        odometry; lateral offset and heading from the LiDAR wall fit when a fresh one exists and
+        the home has one (odometry heading drifted ~14 deg over a few walks and joystick moves on
+        the robot, 2026-12-09), else from odometry."""
+        hx, hy, hyaw = self.home
+        dx, dy = odom[0] - hx, odom[1] - hy
+        c, s = math.cos(hyaw), math.sin(hyaw)
+        x_rel, y_rel = c * dx + s * dy, -s * dx + c * dy
+        yaw_rel = math.atan2(math.sin(odom[2] - hyaw), math.cos(odom[2] - hyaw))
+        with self.lock:
+            wf = self.last_wall_fit
+        if self.home_wall is not None and wf is not None and now - wf[0] <= 0.5:
+            y_rel = wf[1] - self.home_wall[0]
+            yaw_rel = math.atan2(math.sin(wf[2] - self.home_wall[1]),
+                                 math.cos(wf[2] - self.home_wall[1]))
+        return (x_rel, y_rel, yaw_rel)
+
+    def home_step(self, now, cmds):
+        """Operator home commands ("set", "go", "stop") and the drive back to the home pose
+        (between trials only). Returns True while it is driving (it published /cmd_vel)."""
+        with self.lock:
+            odom = self.odom
+        for c in cmds:
+            if c == "set":
+                if odom is None:
+                    self._home_status("no /odom: home not saved")
+                    continue
+                self.home = (odom[0], odom[1], odom[2])
+                with self.lock:
+                    wf = self.last_wall_fit
+                self.home_wall = (None if wf is None or now - wf[0] > 1.0
+                                  else (float(wf[1]), float(wf[2])))
+                try:
+                    d = os.path.dirname(self.HOME_FILE)
+                    if not os.path.isdir(d):
+                        os.makedirs(d)
+                    with open(self.HOME_FILE, "w") as f:
+                        json.dump({"x": self.home[0], "y": self.home[1], "yaw": self.home[2],
+                                   "wall_y": None if self.home_wall is None else self.home_wall[0],
+                                   "wall_yaw": None if self.home_wall is None
+                                   else self.home_wall[1], "t": now}, f)
+                except Exception as e:
+                    rospy.logwarn("home: could not save %s: %s", self.HOME_FILE, e)
+                self._home_status("home saved%s" % (
+                    "" if self.home_wall else " (NO wall fix: heading from odometry only)"),
+                    x=self.home[0], y=self.home[1], yaw_deg=math.degrees(self.home[2]),
+                    wall=self.home_wall)
+            elif c == "go":
+                if self.sm.running:
+                    self._home_status("trial running: end it first (abort)")
+                elif self.home is None:
+                    self._home_status("no home pose saved (press the set-home key first)")
+                elif odom is None or now - odom[4] > 0.5:
+                    self._home_status("no fresh /odom: cannot drive home")
+                else:
+                    self.home_phase, self.home_t0 = "drive", now
+                    self._home_status("driving back to home")
+            elif c == "stop" and self.home_phase is not None:
+                self.home_phase = None
+                self.pub_cmd.publish(Twist())
+                self._home_status("home drive stopped")
+        if self.home_phase is None:
+            return False
+        stop_reason = None
+        if self.sm.running:
+            stop_reason = "trial started"
+        elif self.joy.held:
+            stop_reason = "joystick takeover"
+        elif odom is None or now - odom[4] > 0.5:
+            stop_reason = "odometry lost"
+        elif now - self.home_t0 > 90.0:
+            stop_reason = "timeout (90 s)"
+        if stop_reason is not None:
+            self.home_phase = None
+            self.pub_cmd.publish(Twist())
+            self._home_status("home drive stopped: " + stop_reason)
+            return False
+        v, w, phase, info = home_drive_cmd(self._home_relative_pose(now, odom),
+                                           (0.0, 0.0, 0.0), self.home_params, self.home_phase)
+        if phase == "done":
+            self.home_phase = None
+            self.pub_cmd.publish(Twist())
+            self._home_status("at home (%.0f mm, %.1f deg)" % (info["dist"] * 1000,
+                                                               math.degrees(info["yaw_err"])))
+            return False
+        self.home_phase = phase
+        t = Twist()
+        t.linear.x, t.angular.z = v, w
+        self.pub_cmd.publish(t)
+        return True
+
     def on_manual(self, _msg):
         with self.lock:
             self.manual_triggers += 1
@@ -327,9 +465,24 @@ class PassControllerNode(object):
         t = msg.header.stamp.to_sec()
         if not t or abs(t - rx) > 1.0:
             t = rx
+        x, y, yaw = p.position.x, p.position.y, yaw_of(p.orientation)
+        v = msg.twist.twist.linear.x
         with self.lock:
-            self.odom = (p.position.x, p.position.y, yaw_of(p.orientation),
-                         msg.twist.twist.linear.x, rx)
+            # the MOBOROBO /odom (inverse_kinematics_node) leaves the twist at 0 (measured
+            # 2026-12-09): then the forward speed comes from the position over >= 0.1 s
+            prev = self._odom_ref
+            w_odom = getattr(getattr(msg.twist.twist, "angular", None), "z", 0.0)
+            if v == 0.0 and w_odom == 0.0:
+                if prev is None or t - prev[0] > 0.5 or t < prev[0]:
+                    self._odom_ref = (t, x, y)
+                    v = 0.0 if prev is None else self._odom_v_pos
+                elif t - prev[0] >= 0.1:
+                    v = ((x - prev[1]) * math.cos(yaw) + (y - prev[2]) * math.sin(yaw))                         / (t - prev[0])
+                    self._odom_v_pos = v
+                    self._odom_ref = (t, x, y)
+                else:
+                    v = self._odom_v_pos
+            self.odom = (x, y, yaw, v, rx)
             if self.tracker.pose is not None:
                 self.pose_hist.add(t, self.tracker.update(self.odom[:3]))
 
@@ -345,6 +498,7 @@ class PassControllerNode(object):
         with self.lock:
             if self.last_wall_stamp is None or fit["stamp"] > self.last_wall_stamp:
                 self.last_wall_stamp = fit["stamp"]
+                self.last_wall_fit = (fit["stamp"], fit["y"], fit["yaw"])
             if self.tracker.pose is None or not self.sm.running:
                 return
             # correction against the pose AT THE SCAN TIME (latency compensation); a scan older
@@ -433,6 +587,7 @@ class PassControllerNode(object):
         problems += self._placement_problems(now, req)
         problems += self._wall_fix_problems(now, req)
         problems += self._remote_audio_problems(req)
+        problems += self._start_pose_problems(now, req)
         events = self.sm.start(now, req, entry, placeholder=placeholder, extra_params=extra,
                                problems=problems)
         if self.sm.running:
@@ -483,6 +638,32 @@ class PassControllerNode(object):
             rel_x = pm[1]
         prob = start_placement_problem(rel_x, self.cfg, self.start_check_tol)
         return [] if prob is None else [prob]
+
+    def _start_pose_problems(self, now, req):
+        """Odometry + wall correction: the path starts at (robot.start_x, robot.start_y) heading
+        along the corridor. A robot placed off the line or turned makes the path follower turn
+        hard at walking-pace speed (2026-12-09: 17 cm off -> 26 deg turn at the start, then a
+        pose_unverified stop). Refuse with how far to move / turn it."""
+        if (self.wall_fix_timeout is None or not isinstance(req, dict)
+                or req.get("type") != "robot"):
+            return []
+        with self.lock:
+            fit = self.last_wall_fit
+        if fit is None or now - fit[0] > 1.0:
+            return []                      # no recent fix: _wall_fix_problems refuses already
+        dy = fit[1] - float(get(self.cfg, "robot.start_y", 0.0))
+        out = []
+        if abs(dy) > self.start_y_tol:
+            out.append("robot not on its start line: %.0f cm %s of it (LiDAR wall fit); move it "
+                       "%.0f cm to the %s (tolerance %.0f cm)"
+                       % (abs(dy) * 100, "left" if dy > 0 else "right", abs(dy) * 100,
+                          "right" if dy > 0 else "left", self.start_y_tol * 100))
+        if abs(fit[2]) > self.start_yaw_tol:
+            out.append("robot turned %.1f deg %s: turn it %s until parallel to the walls "
+                       "(tolerance %.1f deg)"
+                       % (abs(math.degrees(fit[2])), "left" if fit[2] > 0 else "right",
+                          "right" if fit[2] > 0 else "left", math.degrees(self.start_yaw_tol)))
+        return out
 
     def _remote_audio_problems(self, req):
         """Remote audio: refuse a trial with a message while the laptop player is not connected
@@ -604,6 +785,8 @@ class PassControllerNode(object):
             requests, self.requests = self.requests, []
             aborts, self.aborts = self.aborts, []
             n_manual, self.manual_triggers = self.manual_triggers, 0
+            sides, self.manual_sides = self.manual_sides, []
+            home_cmds, self.home_cmds = self.home_cmds, []
             joy_held = self.joy.held
             fixes, self.wall_fixes = self.wall_fixes, []
         for stamp, dy, dyaw in fixes:
@@ -614,6 +797,8 @@ class PassControllerNode(object):
                 continue
             self.close_files()
             events += self.start_trial(now, req)
+        if aborts and self.home_phase is not None:
+            home_cmds.append("stop")
         for reason, detail in aborts:
             events += self.sm.abort(now, reason, detail)
         if joy_held and self.sm.running:
@@ -627,9 +812,19 @@ class PassControllerNode(object):
                 events += self.sm.manual_trigger(now)
             else:
                 rospy.logwarn("manual trigger ignored (trigger.mode is not manual)")
+        for side in sides:
+            # operator console: L / R = pass on that side AND trigger the message now
+            if side not in ("L", "R") or not self.sm.manual:
+                continue
+            if self.sm.set_side(now, side):
+                events += self.sm.manual_trigger(now)
+            else:
+                rospy.logwarn("side key %s ignored (only while driving straight, before the "
+                              "message)", side)
+        homing = self.home_step(now, home_cmds)
         cmd, ev = self.sm.step(now, pose, v, person)
         events += ev
-        if cmd.publish:
+        if cmd.publish and not homing:
             t = Twist()
             t.linear.x, t.angular.z = cmd.v, cmd.w
             self.pub_cmd.publish(t)

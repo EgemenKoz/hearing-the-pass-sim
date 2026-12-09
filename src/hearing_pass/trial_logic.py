@@ -102,6 +102,9 @@ PROTECTED_KEYS = ("robot.v_robot_limit", "robot.dec_emergency", "robot.dec_v", "
                   "robot.width", "corridor.width", "corridor.length", "corridor.behind",
                   "person.radius")
 PROTECTED_SECTIONS = ("safety",)
+# braking turn: fractions of the straightening yaw rate tried (see _brake_turn)
+BRAKE_TURN_FRACTIONS = (0.0, 0.25, 0.5, 0.75, 1.0)
+BRAKE_TURN_SAFE_CLEARANCE = 0.20  # m; clearances above this count as equal (then brake straight)
 WALL_STOP_FRACTION = 0.5           # wall_margin safety stop at this fraction of robot.wall_margin_min
 DEFAULT_CATCH_END_MARGIN = 0.3      # m, used when trigger.catch_end_margin is not in the config
 JOY_ABORT_BUTTONS = (0, 1, 2, 3, 4)  # F710: A/B/X/Y and L1 (docs/INTERFACES.md section 3)
@@ -351,9 +354,11 @@ def follower_wall_clearance(cfg, lag_s=0.0, side="R", hold_s=(0.0, 2.0), k_cross
     max_w = float(get(cfg, "robot.max_w"))
     L, W = float(get(cfg, "robot.length")), float(get(cfg, "robot.width"))
     cw = float(get(cfg, "corridor.width"))
+    rx = float(get(cfg, "corridor.right_extra", 0.0) or 0.0)
+    off_r = get(cfg, "robot.offset_right", None)
     dt = 1.0 / float(get(cfg, "robot.control_rate")) if dt is None else float(dt)
     lag = max(float(lag_s or 0.0), 0.0)
-    key = (v, max_w, L, W, cw, dt, lag, str(side), tuple(float(h) for h in hold_s),
+    key = (v, max_w, L, W, cw, rx, off_r, dt, lag, str(side), tuple(float(h) for h in hold_s),
            float(k_cross), float(k_heading), float(v_soft), float(w_gate_v),
            float(get(cfg, "robot.offset")), float(get(cfg, "robot.shift_duration")),
            float(get(cfg, "robot.return_duration")), float(get(cfg, "robot.start_y")))
@@ -386,7 +391,7 @@ def follower_wall_clearance(cfg, lag_s=0.0, side="R", hold_s=(0.0, 2.0), k_cross
             x += v_act * math.cos(yaw) * dt
             y += v_act * math.sin(yaw) * dt
             yaw = wrap_angle(yaw + w_act * dt)
-            c = _rect_wall_clearance_scalar(x, y, yaw, L, W, cw)
+            c = _rect_wall_clearance_scalar(x, y, yaw, L, W, cw, rx)
             worst = c if worst is None else min(worst, c)
             if returned and x >= plan.x_return_end + 1.0:
                 break
@@ -399,13 +404,14 @@ def follower_wall_clearance(cfg, lag_s=0.0, side="R", hold_s=(0.0, 2.0), k_cross
 _FOLLOWER_CACHE = {}
 
 
-def _rect_wall_clearance_scalar(x, y, yaw, length, width, corridor_width):
-    """Scalar ``geometry.rect_wall_clearance``: smallest corner-to-wall gap (m)."""
+def _rect_wall_clearance_scalar(x, y, yaw, length, width, corridor_width, right_extra=0.0):
+    """Scalar ``geometry.rect_wall_clearance``: smallest corner-to-wall gap (m). The right wall
+    is ``right_extra`` farther out than ``corridor_width / 2`` (``corridor.right_extra``)."""
     c, s = math.cos(yaw), math.sin(yaw)
     hl, hw = 0.5 * length, 0.5 * width
     ext = abs(s) * hl + abs(c) * hw          # largest |corner y - y| of the rotated rectangle
     half = 0.5 * corridor_width
-    return min(half - (y + ext), (y - ext) + half)
+    return min(half - (y + ext), (y - ext) + half + right_extra)
 
 
 def shift_delay(option, entry, stimuli=None):
@@ -741,6 +747,7 @@ class PassStateMachine(object):
         self.L = float(get(cfg, "robot.length"))
         self.W = float(get(cfg, "robot.width"))
         self.corr_w = float(get(cfg, "corridor.width"))
+        self.right_extra = float(get(cfg, "corridor.right_extra", 0.0) or 0.0)
         self.radius = float(get(cfg, "person.radius"))
         self._marks = self._make_marks(cfg)
         self.placeholder = bool(placeholder) if placeholder is not None else \
@@ -889,6 +896,19 @@ class PassStateMachine(object):
         if reason == "controller_error":
             self.invalid_reasons.append("controller error")
         return ev + self._finish(now, self._pending_outcome or "abort")
+
+    def set_side(self, now, side):
+        """Operator test: choose the pass side at the message trigger (before it). Only in
+        APPROACH before the trigger; rebuilds the lateral plan for ``side``. Returns True when
+        the side was applied."""
+        if (not self.running or self.state != APPROACH or self.triggered
+                or self.shift_started or self.plan is None):
+            return False
+        side = conv.check_side(side)
+        if side != self.side:
+            self.side = side
+            self.plan = PassPlan.from_config(self.cfg, side)
+        return True
 
     def manual_trigger(self, now):
         """Wizard-of-Oz trigger (``/hri/manual_trigger``): first = robot start, second = message,
@@ -1170,8 +1190,8 @@ class PassStateMachine(object):
             edge = float(rect_circle_distance(self._pose[0], self._pose[1], self._pose[2],
                                               self.L, self.W, self._person.x, self._person.y,
                                               self.radius))
-        wall = float(rect_wall_clearance(self._pose[0], self._pose[1], self._pose[2], self.L,
-                                         self.W, self.corr_w))
+        wall = _rect_wall_clearance_scalar(self._pose[0], self._pose[1], self._pose[2], self.L,
+                                           self.W, self.corr_w, self.right_extra)
         if wall < self.wall_stop:
             return "wall_margin", edge
         if self.wall_fix_timeout_s is not None:
@@ -1366,11 +1386,13 @@ class PassStateMachine(object):
             v = self.profile.step(self.v_cmd, 0.0, dt, dec) if self.profile else 0.0
             w = 0.0
             if self._pose is not None and v > 0.0:
-                # while braking (any stop reason, and ABORT), turn the heading back parallel to the
-                # walls: a stop during the lateral shift leaves the robot angled towards a wall and
-                # braking straight on would carry the leading corner into it (for |yaw| < atan(L/W)
-                # straightening always pulls the outermost corner away from the wall)
-                w = max(-self.max_w, min(self.max_w, -self.k_heading * wrap_angle(self._pose[2])))
+                # while braking, turn the heading back towards parallel to the walls: a stop
+                # during the lateral shift leaves the robot angled towards a wall and braking
+                # straight on carries the leading corner into it (bench 2026-12-09: 0.011 m).
+                # But straightening swings the inner front corner towards the person's side
+                # (review 2026-12-09: 6-16 cm). So the turn fraction is chosen that keeps the
+                # largest smallest clearance (wall and last known person) over the braking.
+                w = self._brake_turn(v, dec)
             self.v_cmd, self.w_cmd = v, w
             if self.plan is not None and self._pose is not None:
                 ref_y = float(self.plan.ref_y(self._pose[0]))
@@ -1383,6 +1405,46 @@ class PassStateMachine(object):
             self.v_cmd = self.w_cmd = 0.0
         self._write_row(now, ref_y)
         return Command(self.v_cmd, self.w_cmd, True), events
+
+    def _brake_turn(self, v, dec):
+        """Yaw rate while braking from ``v`` at ``dec``: of the fractions BRAKE_TURN_FRACTIONS of
+        the straightening rate ``-k_heading * yaw``, the one whose predicted braking path keeps
+        the largest minimum of (wall clearance - wall stop distance) and (clearance to the last
+        known person, standing still), each counted only up to BRAKE_TURN_SAFE_CLEARANCE. The
+        actuation lag (``brake_lookahead_s``) is run first with the previous command. Ties go to
+        the smaller fraction: with both clearances safe the robot brakes straight."""
+        x0, y0, yaw0 = self._pose
+        p = self._person
+        dt = 0.05
+        n_lag = int(round(self.brake_lookahead_s / dt))
+        n = n_lag + int(math.ceil(v / max(dec, 1e-3) / dt)) + 1
+        best_c, best_w = None, 0.0
+        for f in BRAKE_TURN_FRACTIONS:
+            x, y, yaw, vv = x0, y0, yaw0, v
+            worst = float("inf")
+            w_first = None
+            for k in range(n):
+                wf = f * max(-self.max_w, min(self.max_w, -self.k_heading * wrap_angle(yaw)))
+                if w_first is None:
+                    w_first = wf
+                if k < n_lag:
+                    w, vk = self.w_cmd, self.v_cmd
+                else:
+                    w, vk = wf, vv
+                    vv = max(0.0, vv - dec * dt)
+                yaw += w * dt
+                x += vk * math.cos(yaw) * dt
+                y += vk * math.sin(yaw) * dt
+                c = _rect_wall_clearance_scalar(x, y, yaw, self.L, self.W, self.corr_w,
+                                                self.right_extra) - self.wall_stop
+                if p is not None:
+                    c = min(c, float(rect_circle_distance(x, y, yaw, self.L, self.W, p.x, p.y,
+                                                          self.radius)))
+                worst = min(worst, c)
+            worst = min(worst, BRAKE_TURN_SAFE_CLEARANCE)
+            if best_c is None or worst > best_c + 1e-3:
+                best_c, best_w = worst, w_first
+        return best_w
 
     def _person_stopped(self):
         """Person at/after ``trigger.stopped_halt_x`` whose speed over the last

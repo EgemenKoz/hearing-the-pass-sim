@@ -7,6 +7,7 @@
 #   robot_session.sh check                   environment + topics + speaker + config check (no motion)
 #   robot_session.sh launch [roslaunch args]  experiment_robot.launch (tracker + pass controller)
 #   robot_session.sh session <P> [args]       run_session.py <participant> ... (needs "launch")
+#   robot_session.sh console [--offset M]     operator test console: t / l / r / b / h / x / a keys
 #   robot_session.sh tracker [_param:=v ...]  LiDAR tracker only (mounting check, dry run)
 #   robot_session.sh speed --speed V --distance D [...]   measure_robot_speed.py (moves the robot!)
 #   robot_session.sh sound [file.wav]         play a WAV on audio.aplay_device (volume check)
@@ -102,6 +103,9 @@ PY
         ;;
     launch)
         exec roslaunch moborobo_hri experiment_robot.launch "$@"
+        ;;
+    console)
+        exec python3 "$REPO/scripts/operator_console.py" "$@"
         ;;
     session)
         [ -f "$REPO/scripts/run_session.py" ] || { echo "scripts/run_session.py missing" >&2; exit 2; }

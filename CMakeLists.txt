@@ -19,6 +19,7 @@ catkin_install_python(PROGRAMS
   scripts/person_model.py
   scripts/lidar_person_tracker.py
   scripts/run_session.py
+  scripts/operator_console.py
   scripts/measure_robot_speed.py
   scripts/make_schedule.py
   scripts/stimuli_check.py

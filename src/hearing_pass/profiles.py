@@ -319,7 +319,10 @@ class PassPlan(object):
         """Plan from ``config/experiment.yaml``; ``v_ref`` (default ``robot.v_robot``) converts the
         shift / return durations into path lengths."""
         v = float(get(cfg, "robot.v_robot") if v_ref is None else v_ref)
-        return cls(side, get(cfg, "robot.offset"),
+        offset = get(cfg, "robot.offset")
+        if str(side).upper() == "R" and get(cfg, "robot.offset_right", None) is not None:
+            offset = get(cfg, "robot.offset_right")      # wider pass on the window side
+        return cls(side, offset,
                    v * float(get(cfg, "robot.shift_duration")),
                    v * float(get(cfg, "robot.return_duration")),
                    start_x=get(cfg, "robot.start_x"), start_y=get(cfg, "robot.start_y"),

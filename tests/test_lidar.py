@@ -479,3 +479,25 @@ def test_tracker_during_pass_at_offset(cfg):
     assert res["person"] is not None
     exp = lidar.corridor_to_base(np.array([[0.9, 0.2]]), (0.0, -0.5, yaw))[0]
     assert math.hypot(res["person"][0] - exp[0], res["person"][1] - exp[1]) < 0.05
+
+
+def test_wall_anchor_left_window_side():
+    """Robot 2026-12-09: flat left wall, window side with radiators (1.66 m) and the wall behind
+    them (1.78 m). Without an anchor only one of the two shows and q falls below 0.5 when the
+    deep wall dominates; with anchor="left" y comes from the left wall and q stays high."""
+    rng = np.random.default_rng(3)
+    xs = np.linspace(-4, 4, 800)
+    left = np.c_[xs, np.full_like(xs, 0.84)]
+    right = np.c_[xs, np.where(((xs + 4) / 2.5).astype(int) % 3 == 0, -0.82, -0.94)]
+    pts = np.vstack([left, right]) + rng.normal(0, 0.005, (1600, 2))
+    for y0, yaw in ((0.0, 0.0), (-0.3, -0.3), (0.35, 0.25)):
+        p = pts.copy()
+        p[:, 1] -= y0
+        c, s = math.cos(yaw), math.sin(yaw)
+        p = p @ np.array([[c, -s], [s, c]])
+        f = fit_walls(p, 1.68, anchor="left", yaw_search=0.52)
+        assert f.ok and f.quality >= 0.5, f.as_dict()
+        assert abs(f.y - y0) < 0.015 and abs(f.yaw - yaw) < 0.01, (y0, yaw, f.as_dict())
+    only_left = left + rng.normal(0, 0.005, left.shape)
+    f = fit_walls(only_left, 1.68, anchor="left", yaw_search=0.52)
+    assert f.ok and f.quality >= 0.5 and abs(f.y) < 0.015

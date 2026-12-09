@@ -579,8 +579,9 @@ class Runner(object):
                       device=dev, mode=mode)
             return
         if f and mode == "remote":
-            t = self.clock()
-            played, detail = self.remote_sync_chime(block)
+            played, detail, t = self.remote_sync_chime(block)
+            if t is None:
+                t = self.clock()
             if not played:
                 print("WARNING: sync chime NOT played on the laptop speaker (%s)" % detail)
             self.emit("sync_chime", "", block=block, t=t, file=f, played=played, device=dev,
@@ -599,7 +600,8 @@ class Runner(object):
 
     def remote_sync_chime(self, block, timeout=5.0):
         """Remote audio: ask the pass controller to send the sync chime to the laptop player
-        (/hri/audio_request) and wait for its answer on /hri/audio_status."""
+        (/hri/audio_request) and wait for its answer on /hri/audio_status.
+        Returns (played, detail, onset_t or None)."""
         rid = "sync_B%d_%d" % (block, int(time.time() * 1000))
         t_end = time.time() + 3.0
         while self.pub_audio.get_num_connections() == 0 and time.time() < t_end:
@@ -611,8 +613,10 @@ class Runner(object):
             time.sleep(0.05)
         d = self.audio_status.pop(rid, None)
         if d is None:
-            return False, "no answer from the pass controller on /hri/audio_status"
-        return bool(d.get("played")), d.get("detail")
+            return False, "no answer from the pass controller on /hri/audio_status", None
+        # d["t"]: the controller's onset stamp (send time + audio.remote_latency_s), the same
+        # convention as the trials' chime_onset (tracking/sync.py uses both as anchors)
+        return bool(d.get("played")), d.get("detail"), d.get("t")
 
     def _on_audio_status(self, msg):
         try:

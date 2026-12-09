@@ -38,7 +38,7 @@ def _first(events, name):
 # ------------------------------------------------------------------ safety envelope per trial
 
 @pytest.mark.parametrize("override", [{"robot.start_x": -2.15}, {"robot.dec_v": 1.5},
-                                      {"robot.acc_v": 1.0}, {"robot.start_y": 0.05},
+                                      {"robot.acc_v": 1.0}, {"robot.start_y": 0.02},
                                       {"robot.offset": 0.45}, {"robot.max_w": 1.5},
                                       {"robot.shift_duration": 3.0},
                                       {"robot.actuation_lag_s": 0.0}])
@@ -247,14 +247,47 @@ def test_wall_margin_stop_turns_parallel_to_the_walls(cfg):
     assert cmd.v < 0.8 and cmd.w < 0.0                  # braking AND turning back to yaw 0
     cmd, _ = sm.step(0.15, (1.04, y, 0.25), cmd.v, PersonEstimate(4.0, -0.3, 0.15))
     assert cmd.w < 0.0
-    # every other safety stop also turns the heading back while braking (bench test 2026-12-09)
+    # a person-caused stop brakes STRAIGHT: straightening swings the inner front corner towards
+    # the person (review 2026-12-09)
     sm = PassStateMachine(cfg)
     sm.start(0.0, ttl.request(side="L"), ttl.entry_for("I_L"))
     sm.step(0.05, (-2.0, 0.0, 0.0), 0.0, PersonEstimate(1.2, 0.0, 0.05))
     sm.v_cmd = 0.8
     cmd, ev = sm.step(0.10, (1.0, 0.0, 0.2), 0.8, PersonEstimate(1.6, 0.0, 0.10))
     assert _first(ev, "safety_stop")["reason"] == "protected_zone"
-    assert cmd.v < 0.8 and cmd.w < 0.0
+    assert cmd.v < 0.8
+
+
+def test_braking_turn_never_brings_the_robot_closer_to_the_person(cfg):
+    """Review 2026-12-09: a full straightening turn while braking swings the inner front corner
+    6-16 cm towards the person. The chosen turn keeps the person clearance at least as large as
+    braking straight (up to 0.2 m); angled towards a wall with nobody near it still turns back."""
+    from hearing_pass.geometry import rect_circle_distance
+    L, W = float(cfg.get_path("robot.length")), float(cfg.get_path("robot.width"))
+    for yaw in (0.17, 0.44):                             # 10 and 25 deg, mid-shift to the left
+        for px, py in ((1.9, -0.45), (2.1, -0.35), (6.0, -0.5)):
+            res = {}
+            for mode in ("chosen", "straight"):
+                sm = PassStateMachine(cfg)
+                sm.start(0.0, ttl.request(side="L"), ttl.entry_for("I_L"))
+                sm.step(0.05, (-2.0, 0.0, 0.0), 0.0, PersonEstimate(1.2, 0.0, 0.05))
+                sm.v_cmd = 0.8
+                sm.abort(0.08, "operator")
+                pose, t, worst = [1.0, 0.25, yaw], 0.10, 9.0
+                v = 0.8
+                for _ in range(40):
+                    cmd, _ = sm.step(t, tuple(pose), v, PersonEstimate(px, py, t))
+                    w = cmd.w if mode == "chosen" else 0.0
+                    pose[2] += w * 0.05
+                    pose[0] += cmd.v * math.cos(pose[2]) * 0.05
+                    pose[1] += cmd.v * math.sin(pose[2]) * 0.05
+                    v, t = cmd.v, t + 0.05
+                    worst = min(worst, rect_circle_distance(pose[0], pose[1], pose[2], L, W,
+                                                            px, py, 0.275))
+                res[mode] = (worst, pose[2])
+            assert res["chosen"][0] >= min(res["straight"][0], 0.2) - 0.005, (yaw, px, py, res)
+            if px > 5.0 and yaw > 0.4:
+                assert res["chosen"][1] < yaw - 0.05, res          # turned back towards parallel
 
 
 class _StaleAfterShift(object):

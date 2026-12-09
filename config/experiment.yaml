@@ -22,6 +22,9 @@ setting: corridor            # corridor | outdoor (written to session.json)
 
 corridor:
   width: 1.75                # wall-to-wall (m). Real corridor, measured by the team.
+  right_extra: 0.0           # the RIGHT wall is this much farther out than width/2 (m): asymmetric
+                             #   corridor, used for the right wall clearance (robot 2026-12-09:
+                             #   1.66 m at the pillar, 1.79 m at the window section -> 0.10)
   length: 10.0               # usable corridor length (m), from x = -behind to x = length - behind
   behind: 2.5                # corridor length behind the participant's start line (m): walls -2.5 .. 7.5
   start_x: 0.0               # participant start line (tape)
@@ -44,6 +47,8 @@ robot:
   dec_emergency: 1.5         # braking used by SAFETY_STOP / ABORT (m/s^2; hardware may brake harder)
   offset: 0.50               # lateral position of the robot centre during the pass, |y| (m).
                              #   1.75 m corridor, robot 0.45 wide: wall gap = 0.875 - 0.50 - 0.225 = 0.15 m
+  offset_right: null         # optional lateral offset for RIGHT passes (m); null = robot.offset
+                             #   (the window side is wider, see corridor.right_extra)
   shift_duration: 2.5        # minimum-jerk lateral shift 0 -> +-offset (s); path length = v_robot x this.
                              #   validate() estimates the swept footprint with the controller's follower
                              #   (max_w) and actuation_lag_s: refused below wall_margin_min / 2 (the
@@ -151,6 +156,11 @@ tracking:                    # real robot: person from the RS-16 LiDAR (scripts/
   wall_exclusion: 0.12       # drop points within this of a wall (m)
   rate: 10.0                 # processing rate (Hz); the RS-16 runs at ~10 Hz
   wall_fit: true             # estimate robot y / yaw from the two walls (corrects odometry drift)
+  wall_anchor: left          # none | left | right: y from this (flat, continuous) wall only; the other
+                             #   may be up to 12 cm wider than corridor.width (window side: sills and
+                             #   radiators protrude, the wall behind them is deeper; robot 2026-12-09:
+                             #   1.66 m at the radiators, 1.78 m behind them). corridor.width = the
+                             #   clear width at the protrusions
 
 robot_pose:
   source: odom               # sim_truth (Gazebo ground truth) | odom (odometry reset at trial start)

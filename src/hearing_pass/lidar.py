@@ -357,6 +357,34 @@ def dominant_surface(d, half_width):
     return float(d[mask].mean()), mask
 
 
+def surface_candidates(d, half_width, min_points, k=3):
+    """Up to ``k`` flat-surface candidates of one wall: the densest bands of width
+    ``2 * half_width`` in the offsets ``d``, each band removed before the next is searched.
+    Returns a list of boolean inlier masks (each with >= ``min_points`` points)."""
+    d = np.asarray(d, dtype=np.float64)
+    free = np.ones(d.shape[0], dtype=bool)
+    out = []
+    for _ in range(int(k)):
+        if free.sum() < min_points:
+            break
+        c, m_free = dominant_surface(d[free], half_width)
+        mask = np.zeros(d.shape[0], dtype=bool)
+        mask[np.nonzero(free)[0][m_free]] = True
+        if mask.sum() < min_points:
+            break
+        out.append(mask)
+        free &= np.abs(d - c) > 2.0 * half_width
+    return out
+
+
+def _wall_extent(g, phi):
+    """Length of a wall point group along the wall direction ``phi`` (m)."""
+    if g.shape[0] < 2:
+        return 0.0
+    t = g[:, 0] * math.cos(phi) + g[:, 1] * math.sin(phi)
+    return float(t.max() - t.min())
+
+
 def initial_wall_guess(xy, corridor_width, yaw_search=math.radians(20.0),
                        yaw_step=math.radians(1.0), bin_size=0.02):
     """Global start pose (y, yaw) for ``fit_walls`` without a prior.
@@ -395,10 +423,41 @@ def initial_wall_guess(xy, corridor_width, yaw_search=math.radians(20.0),
     return best[1], best[2]
 
 
+def anchor_wall_guess(xy, corridor_width, side="left", yaw_search=math.radians(20.0),
+                      yaw_step=math.radians(1.0), bin_size=0.02, u_min=0.15, u_max=2.0):
+    """Start pose (y, yaw) from ONE wall: for each candidate yaw the lateral coordinate
+    ``u = sin(yaw) x + cos(yaw) y`` of the points on that side of the robot (|u| in
+    [u_min, u_max]) is histogrammed; the densest line gives y = W/2 - u (left) or -W/2 - u
+    (right). None without points on that side."""
+    xy = np.asarray(xy, dtype=np.float64).reshape(-1, 2)
+    half = float(corridor_width) / 2.0
+    sgn = 1.0 if side == "left" else -1.0
+    best = None
+    n_yaw = int(round(yaw_search / yaw_step))
+    for k in range(-n_yaw, n_yaw + 1):
+        yaw = k * yaw_step
+        u = sgn * (math.sin(yaw) * xy[:, 0] + math.cos(yaw) * xy[:, 1])
+        u = u[(u >= u_min) & (u <= u_max)]
+        if u.shape[0] == 0:
+            continue
+        idx = np.floor((u - u_min) / bin_size).astype(np.int64)
+        h = np.bincount(idx).astype(np.float64)
+        hs = h.copy()
+        hs[1:] += h[:-1]
+        hs[:-1] += h[1:]
+        j = int(np.argmax(hs))
+        if best is None or hs[j] > best[0]:
+            u_w = sgn * (u_min + (j + 0.5) * bin_size)
+            best = (float(hs[j]), sgn * half - u_w, yaw)
+    if best is None:
+        return None
+    return best[1], best[2]
+
+
 def fit_walls(xy, corridor_width, prior=None, hint_y=0.0, band=0.30, min_band=0.06,
               x_range=(-4.0, 4.0), min_wall_points=30, iterations=4, rms_scale=0.05,
               width_tol=0.15, angle_tol=math.radians(5.0), yaw_search=math.radians(20.0),
-              max_points=4000, surface_band=0.025):
+              max_points=4000, surface_band=0.025, anchor=None, wide_tol=0.12):
     """Fit both corridor walls as two parallel lines in base_link.
 
     ``xy``: base_link points (N, 2) (height-filtered). The walls are the lines y = +-W/2 of the
@@ -417,7 +476,15 @@ def fit_walls(xy, corridor_width, prior=None, hint_y=0.0, band=0.30, min_band=0.
     lines along their left normal (independent of the nominal width); with only one wall,
     ``y = W/2 - o_L`` or ``-W/2 - o_R``. Quality = product of point-count, residual, width and
     parallelism scores (one wall: x 0.5).
+
+    ``anchor`` "left" / "right": ONLY that wall is used (it is flat and continuous; the other
+    side is a window side with a pillar, sills, radiators and a deeper wall between them that
+    gave 4-5 lines at different heights on the robot, 2026-12-09). Start pose from
+    ``anchor_wall_guess``, y = W/2 - o_L (left), no width / parallel terms (q_w = 1).
+    ``wide_tol`` is only used by the two-wall pair choice of anchor-less fits.
     """
+    if anchor not in (None, "left", "right"):
+        raise ValueError("anchor must be None, 'left' or 'right', got %r" % (anchor,))
     xy = np.asarray(xy, dtype=np.float64).reshape(-1, 2)
     half = float(corridor_width) / 2.0
     sel_x = (xy[:, 0] >= x_range[0]) & (xy[:, 0] <= x_range[1])
@@ -426,7 +493,12 @@ def fit_walls(xy, corridor_width, prior=None, hint_y=0.0, band=0.30, min_band=0.
         return WallFit(False, reason="no points")
     if max_points and pts.shape[0] > max_points:          # deterministic thinning (speed)
         pts = pts[::int(math.ceil(pts.shape[0] / float(max_points)))]
-    if prior is None:
+    if prior is None and anchor:
+        guess = anchor_wall_guess(pts, corridor_width, anchor, yaw_search=yaw_search)
+        if guess is None:
+            return WallFit(False, reason="no %s wall found" % anchor)
+        y_est, yaw_est = guess
+    elif prior is None:
         guess = initial_wall_guess(pts, corridor_width, yaw_search=yaw_search)
         if guess is None:
             return WallFit(False, reason="no wall pair found")
@@ -439,6 +511,10 @@ def fit_walls(xy, corridor_width, prior=None, hint_y=0.0, band=0.30, min_band=0.
         Y = lateral_in_corridor(pts, y_est, yaw_est)
         left = pts[np.abs(Y - half) <= cur_band]
         right = pts[np.abs(Y + half) <= cur_band]
+        if anchor == "left":
+            right = right[:0]
+        elif anchor == "right":
+            left = left[:0]
         has_l = left.shape[0] >= min_wall_points
         has_r = right.shape[0] >= min_wall_points
         if not (has_l or has_r):
@@ -448,13 +524,29 @@ def fit_walls(xy, corridor_width, prior=None, hint_y=0.0, band=0.30, min_band=0.
         phi = _main_direction(groups)
         nrm = np.array([-math.sin(phi), math.cos(phi)])
         if surface_band:
-            # keep each wall's dominant flat surface, then refit the direction on it
-            if has_l:
-                left = left[dominant_surface(left.dot(nrm), surface_band)[1]]
-                has_l = left.shape[0] >= min_wall_points
-            if has_r:
-                right = right[dominant_surface(right.dot(nrm), surface_band)[1]]
-                has_r = right.shape[0] >= min_wall_points
+            # each wall: up to 3 flat-surface candidates; with both walls the PAIR is chosen
+            # whose width matches the corridor and that spans the longest stretch (a near door
+            # recess or pillar is dense but short; per-wall densest picks flipped between two
+            # surfaces from scan to scan on the robot, 2026-12-09)
+            cl = surface_candidates(left.dot(nrm), surface_band, min_wall_points) if has_l else []
+            cr = surface_candidates(right.dot(nrm), surface_band, min_wall_points) if has_r else []
+            if cl and cr:
+                best = None
+                for ml in cl:
+                    for mr in cr:
+                        w_pair = float(left[ml].dot(nrm).mean() - right[mr].dot(nrm).mean())
+                        f_w = _width_score(w_pair, 2.0 * half, width_tol,
+                                           wide_tol if anchor else 0.0)
+                        score = f_w * (_wall_extent(left[ml], phi) + _wall_extent(right[mr], phi))
+                        if best is None or score > best[0]:
+                            best = (score, ml, mr)
+                left, right = left[best[1]], right[best[2]]
+            elif cl:
+                left = left[max(cl, key=lambda m: _wall_extent(left[m], phi))]
+            elif cr:
+                right = right[max(cr, key=lambda m: _wall_extent(right[m], phi))]
+            has_l = bool(cl) and left.shape[0] >= min_wall_points
+            has_r = bool(cr) and right.shape[0] >= min_wall_points
             if not (has_l or has_r):
                 return WallFit(False, n_left=left.shape[0], n_right=right.shape[0],
                                reason="too few wall points on a flat surface")
@@ -463,7 +555,11 @@ def fit_walls(xy, corridor_width, prior=None, hint_y=0.0, band=0.30, min_band=0.
             nrm = np.array([-math.sin(phi), math.cos(phi)])
         o_l = float(left.dot(nrm).mean()) if has_l else None
         o_r = float(right.dot(nrm).mean()) if has_r else None
-        if has_l and has_r:
+        if has_l and has_r and anchor == "left":
+            y_new = half - o_l
+        elif has_l and has_r and anchor == "right":
+            y_new = -half - o_r
+        elif has_l and has_r:
             y_new = -(o_l + o_r) / 2.0
         elif has_l:
             y_new = half - o_l
@@ -480,7 +576,7 @@ def fit_walls(xy, corridor_width, prior=None, hint_y=0.0, band=0.30, min_band=0.
         res = (has_l, has_r, left, right, o_l, o_r, rms)
         cur_band = max(3.0 * rms, float(min_band))
     has_l, has_r, left, right, o_l, o_r, rms = res
-    if has_l != has_r:
+    if has_l != has_r and not anchor:
         # one line only: decide which wall it is from hint_y
         line = left if has_l else right
         o = o_l if has_l else o_r
@@ -496,15 +592,26 @@ def fit_walls(xy, corridor_width, prior=None, hint_y=0.0, band=0.30, min_band=0.
     angle_diff = None
     if has_l and has_r:
         width = o_l - o_r
-        q_w = max(0.0, 1.0 - abs(width - 2.0 * half) / float(width_tol))
+        q_w = _width_score(width, 2.0 * half, width_tol, wide_tol if anchor else 0.0)
         angle_diff = abs(_angle_wrap_half(_main_direction([left]) - _main_direction([right])))
         q_par = max(0.0, 1.0 - angle_diff / float(angle_tol))
     else:
         q_w, q_par = 0.5, 1.0
+        if (anchor == "left" and has_l) or (anchor == "right" and has_r):
+            q_w = 1.0
     quality = q_n * q_rms * q_w * q_par
     return WallFit(True, y=y_est, yaw=yaw_est, quality=quality, width=width,
                    n_left=left.shape[0] if has_l else 0, n_right=right.shape[0] if has_r else 0,
                    rms=rms, angle_diff=angle_diff)
+
+
+def _width_score(width, nominal, tol, wide_extra=0.0):
+    """1 at the nominal width, falling to 0 at ``tol`` off; up to ``wide_extra`` WIDER than
+    nominal counts as nominal (anchor mode)."""
+    d = width - nominal
+    if d > 0.0:
+        d = max(0.0, d - wide_extra)
+    return max(0.0, 1.0 - abs(d) / float(tol))
 
 
 def _angle_wrap_half(a):
@@ -616,6 +723,7 @@ class TrackerParams(object):
         self.max_cluster_width = float(kw.pop("max_cluster_width"))
         self.wall_exclusion = float(kw.pop("wall_exclusion"))
         self.wall_fit = bool(kw.pop("wall_fit", True))
+        self.wall_anchor = kw.pop("wall_anchor", None) or None
         for k, v in self.DEFAULTS.items():
             setattr(self, k, type(v)(kw.pop(k, v)))
         if kw:
@@ -654,6 +762,8 @@ class TrackerParams(object):
         if "centre_offset" in overrides and "centre_method" not in overrides:
             kw["centre_method"] = "offset"            # e.g. _centre_offset:=0.15 in the dry run
         kw["wall_yaw_search"] = path_yaw_search(cfg)
+        anchor = get(cfg, "tracking.wall_anchor", None)
+        kw["wall_anchor"] = None if anchor in (None, "", "none", "both") else str(anchor)
         kw.update(overrides)
         return cls(**kw)
 
@@ -735,6 +845,7 @@ class PersonTracker(object):
             else:
                 hint_y = 0.0
             wall = fit_walls(pts[:, :2], p.corridor_width, prior=None, hint_y=hint_y,
+                             anchor=p.wall_anchor,
                              band=p.wall_band, x_range=(-p.wall_x_range, p.wall_x_range),
                              min_wall_points=p.min_wall_points, yaw_search=p.wall_yaw_search)
             out["wall"] = wall
