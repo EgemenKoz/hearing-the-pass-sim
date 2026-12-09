@@ -996,20 +996,21 @@ def audio_device_problems(audio_mode, device, robot_mode, allow_default=False) -
 
 def sync_chime_problems(audio_mode, chime_file, which=None) -> list:
     """Why the block sync chime cannot be played on this machine (empty list = it can).
-    The chime is played with ``aplay`` on the device the pass controller uses; without it the
+    The chime is played with ``aplay`` on the device the pass controller uses (remote mode: by
+    the controller's laptop player, see run_session.sync_chime); without it the
     camera video has no sync anchor (tracking/sync.py ignores ``played: false`` events)."""
     if which is None:
         import shutil
         which = shutil.which
     out = []
-    if str(audio_mode) != "aplay":
-        out.append("the pass controller's audio mode is %r, not 'aplay' (no speaker output)"
-                   % (audio_mode,))
+    if str(audio_mode) not in ("aplay", "remote"):
+        out.append("the pass controller's audio mode is %r, not 'aplay' or 'remote' (no speaker "
+                   "output)" % (audio_mode,))
     if not chime_file:
         out.append("the stimulus manifest names no sync_chime_file")
     elif not os.path.isfile(str(chime_file)):
         out.append("sync chime file not found: %s" % chime_file)
-    if not which("aplay"):
+    if str(audio_mode) == "aplay" and not which("aplay"):
         out.append("aplay is not installed on this machine (apt install alsa-utils)")
     return out
 

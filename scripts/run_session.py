@@ -222,6 +222,11 @@ class Runner(object):
         self.pub_trig = rospy.Publisher("/hri/manual_trigger", Empty, queue_size=5)
         self.pub_ev = rospy.Publisher("/hri/events", String, queue_size=50)
         self.sub = rospy.Subscriber("/hri/events", String, self._on_event, queue_size=500)
+        # remote audio (laptop speaker): sync chime through the pass controller
+        self.audio_status = {}
+        self.pub_audio = rospy.Publisher("/hri/audio_request", String, queue_size=1)
+        self.sub_audio = rospy.Subscriber("/hri/audio_status", String, self._on_audio_status,
+                                          queue_size=5)
 
     def clock(self):
         return self.rospy.get_time()
@@ -573,7 +578,14 @@ class Runner(object):
             self.emit("sync_chime", "", block=block, file=f, played=False, skipped=True,
                       device=dev, mode=mode)
             return
-        if f and mode == "aplay" and os.path.isfile(f):
+        if f and mode == "remote":
+            t = self.clock()
+            played, detail = self.remote_sync_chime(block)
+            if not played:
+                print("WARNING: sync chime NOT played on the laptop speaker (%s)" % detail)
+            self.emit("sync_chime", "", block=block, t=t, file=f, played=played, device=dev,
+                      mode=mode, detail=detail)
+        elif f and mode == "aplay" and os.path.isfile(f):
             t = self.clock()
             played, detail = play_wav(dev, f)
             if not played:
@@ -584,6 +596,31 @@ class Runner(object):
             print("WARNING: sync chime not played (audio mode %s, file %s); event logged only"
                   % (mode, f))
             self.emit("sync_chime", "", block=block, file=f, played=False, device=dev, mode=mode)
+
+    def remote_sync_chime(self, block, timeout=5.0):
+        """Remote audio: ask the pass controller to send the sync chime to the laptop player
+        (/hri/audio_request) and wait for its answer on /hri/audio_status."""
+        rid = "sync_B%d_%d" % (block, int(time.time() * 1000))
+        t_end = time.time() + 3.0
+        while self.pub_audio.get_num_connections() == 0 and time.time() < t_end:
+            time.sleep(0.05)
+        self.audio_status.pop(rid, None)
+        self.pub_audio.publish(self.String(data=json.dumps({"id": rid, "kind": "sync_chime"})))
+        t_end = time.time() + timeout
+        while rid not in self.audio_status and time.time() < t_end:
+            time.sleep(0.05)
+        d = self.audio_status.pop(rid, None)
+        if d is None:
+            return False, "no answer from the pass controller on /hri/audio_status"
+        return bool(d.get("played")), d.get("detail")
+
+    def _on_audio_status(self, msg):
+        try:
+            d = json.loads(msg.data)
+        except ValueError:
+            return
+        if isinstance(d, dict) and d.get("id") is not None:
+            self.audio_status[d["id"]] = d
 
     def repeat_phase(self, block):
         while True:

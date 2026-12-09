@@ -119,10 +119,15 @@ person_sim:                  # SIM-ONLY: illustrative assumptions for rehearsal 
   slow_down_factor: 0.6      # speed after slowing down, fraction of v_h
 
 audio:
-  mode: log                  # log (sim default: events only) | aplay (robot) | sound_play (not on the Orin)
+  mode: log                  # log (sim default: events only) | aplay (robot USB speaker) | remote (speaker on
+                             #   the operator's laptop, e.g. Bluetooth: tools/laptop_audio_player.py) |
+                             #   sound_play (not on the Orin)
   aplay_device: default      # MEASURE: e.g. plughw:CARD=Device,DEV=0 for the robot's USB speaker (aplay -L).
                              #   'default' is most likely NOT the USB speaker on the Orin: always set it
                              #   (here or launch audio_device:=...) and check with robot_session.sh sound
+  remote_port: 5577          # remote mode: TCP port the pass controller listens on (laptop player connects)
+  remote_latency_s: 0.25     # MEASURE (remote mode): send -> first sample at the laptop's speaker (s);
+                             #   Bluetooth adds ~0.1-0.3 s. Onsets in the log = send time + this value
   manifest: stimuli/manifest.yaml   # stimuli manifest (relative to the repo root)
   volume_note: "MEASURE: set and record dB(A) at 2 m once"   # free text, copied to session.json
 

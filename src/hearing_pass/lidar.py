@@ -338,6 +338,25 @@ def _main_direction(groups):
     return math.atan2(d[1], d[0])
 
 
+def dominant_surface(d, half_width):
+    """Densest band of width ``2 * half_width`` in the 1-D offsets ``d`` (one wall's points along
+    the wall normal). Returns ``(centre, mask)``: mean offset of the points in that band and the
+    inlier mask. Real corridor walls have door recesses, pillars and skirting (steps of 5-20 cm,
+    measured 2026-12-09); a least-squares line through all of them has an rms of ~5 cm, while
+    each flat stretch is ~1 cm. Fitting the dominant flat surface keeps the fit sharp."""
+    d = np.asarray(d, dtype=np.float64)
+    if d.shape[0] == 0:
+        return 0.0, np.zeros(0, dtype=bool)
+    s = np.sort(d)
+    hi = np.searchsorted(s, s + 2.0 * half_width, side="right")
+    i = int(np.argmax(hi - np.arange(s.shape[0])))
+    lo_v, hi_v = s[i], s[hi[i] - 1]
+    c = float(s[i:hi[i]].mean())
+    # centre the band on the dense stretch, keep everything within half_width of it
+    mask = np.abs(d - c) <= max(half_width, (hi_v - lo_v) / 2.0)
+    return float(d[mask].mean()), mask
+
+
 def initial_wall_guess(xy, corridor_width, yaw_search=math.radians(20.0),
                        yaw_step=math.radians(1.0), bin_size=0.02):
     """Global start pose (y, yaw) for ``fit_walls`` without a prior.
@@ -379,7 +398,7 @@ def initial_wall_guess(xy, corridor_width, yaw_search=math.radians(20.0),
 def fit_walls(xy, corridor_width, prior=None, hint_y=0.0, band=0.30, min_band=0.06,
               x_range=(-4.0, 4.0), min_wall_points=30, iterations=4, rms_scale=0.05,
               width_tol=0.15, angle_tol=math.radians(5.0), yaw_search=math.radians(20.0),
-              max_points=4000):
+              max_points=4000, surface_band=0.025):
     """Fit both corridor walls as two parallel lines in base_link.
 
     ``xy``: base_link points (N, 2) (height-filtered). The walls are the lines y = +-W/2 of the
@@ -388,6 +407,10 @@ def fit_walls(xy, corridor_width, prior=None, hint_y=0.0, band=0.30, min_band=0.
     predicted walls and with base_link x in ``x_range`` are used; the band then shrinks to
     ``max(3 * rms, min_band)`` around the fit. With only one wall visible the side is ambiguous:
     the hypothesis (left or right wall) giving the y closest to ``hint_y`` is used.
+
+    Each wall is fitted to its dominant flat surface (``dominant_surface``: the densest stretch
+    of width ``2 * surface_band`` along the normal); recesses and protrusions are outliers.
+    ``n_left`` / ``n_right`` count the inliers.
 
     Returns ``WallFit``: ``yaw = -phi`` where phi is the walls' direction in base_link
     (|yaw| < 90 deg assumed), ``y = -(o_L + o_R) / 2`` with o_L, o_R the signed offsets of the two
@@ -424,6 +447,20 @@ def fit_walls(xy, corridor_width, prior=None, hint_y=0.0, band=0.30, min_band=0.
         groups = [g for g, ok in ((left, has_l), (right, has_r)) if ok]
         phi = _main_direction(groups)
         nrm = np.array([-math.sin(phi), math.cos(phi)])
+        if surface_band:
+            # keep each wall's dominant flat surface, then refit the direction on it
+            if has_l:
+                left = left[dominant_surface(left.dot(nrm), surface_band)[1]]
+                has_l = left.shape[0] >= min_wall_points
+            if has_r:
+                right = right[dominant_surface(right.dot(nrm), surface_band)[1]]
+                has_r = right.shape[0] >= min_wall_points
+            if not (has_l or has_r):
+                return WallFit(False, n_left=left.shape[0], n_right=right.shape[0],
+                               reason="too few wall points on a flat surface")
+            groups = [g for g, ok in ((left, has_l), (right, has_r)) if ok]
+            phi = _main_direction(groups)
+            nrm = np.array([-math.sin(phi), math.cos(phi)])
         o_l = float(left.dot(nrm).mean()) if has_l else None
         o_r = float(right.dot(nrm).mean()) if has_r else None
         if has_l and has_r:

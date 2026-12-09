@@ -198,6 +198,44 @@ def test_wall_fit_wrong_width_lowers_quality():
     assert bad.quality < good.quality
 
 
+def _stepped_walls(robot_y, robot_yaw, rng):
+    """Corridor frame walls with recesses (door 12 cm deep on the left, 1.5 m long) and a 6 cm
+    deep stretch on the right, like the real corridor scan of 2026-12-09; returned in base_link."""
+    xs = np.linspace(-4.0, 4.0, 800)
+    half = W / 2
+    left_y = np.where((xs > 1.5) & (xs < 3.0), half + 0.12, half)
+    right_y = np.where(xs < -0.7, -half - 0.06, -half)
+    pts = np.vstack([np.c_[xs, left_y], np.c_[xs, right_y]])
+    pts = pts + rng.normal(0.0, 0.01, pts.shape)
+    d = pts - np.array([0.0, robot_y])
+    c, s = math.cos(-robot_yaw), math.sin(-robot_yaw)
+    return np.c_[c * d[:, 0] - s * d[:, 1], s * d[:, 0] + c * d[:, 1]]
+
+
+@pytest.mark.parametrize("y_true,yaw_deg", [(0.0, 0.0), (-0.15, -2.5), (0.4, 4.0)])
+def test_wall_fit_on_walls_with_recesses(y_true, yaw_deg):
+    """Real corridor walls are not flat (bench test 2026-12-09: rms 5 cm, quality 0.00 with a
+    line through all points). The dominant flat surface of each wall gives a sharp fit."""
+    rng = np.random.RandomState(7)
+    xy = _stepped_walls(y_true, math.radians(yaw_deg), rng)
+    old = fit_walls(xy, W, surface_band=0.0)
+    new = fit_walls(xy, W)
+    assert new.ok and new.rms < 0.02 and new.quality > 0.5, new
+    assert old.quality < new.quality
+    assert abs(new.y - y_true) < 0.02
+    assert abs(math.degrees(new.yaw) - yaw_deg) < 0.5
+    assert new.width == pytest.approx(W, abs=0.03)
+
+
+def test_dominant_surface():
+    from hearing_pass.lidar import dominant_surface
+    d = np.r_[np.full(60, 0.10), np.full(40, -0.02), [0.5]]
+    c, m = dominant_surface(d, 0.04)
+    assert c == pytest.approx(0.10) and m.sum() == 60
+    c, m = dominant_surface(np.zeros(0), 0.04)
+    assert m.shape == (0,)
+
+
 # --------------------------------------------------------------------------- tracker
 
 def _scene_points(person_xy, robot_y=0.0, robot_yaw=0.0, extra=None, seed=0, noise=0.01):

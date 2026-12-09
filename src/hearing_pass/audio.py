@@ -10,6 +10,11 @@ Modes
                     from ``audio.aplay_device``). Onsets are stamped on ``clock`` right after the
                     process has been started (the ALSA output latency of the device is NOT
                     included; measure it once with the sync chime and a camera / microphone).
+    ``remote``      the robot sends play commands over TCP to ``tools/laptop_audio_player.py`` on
+                    the operator's laptop (e.g. a Bluetooth speaker); ``audio_remote.py``. Onsets
+                    are the send time + ``latency_s`` (``audio.remote_latency_s``, MEASURE); the
+                    player's acknowledgement (or its absence) is checked, a failure is an
+                    ``errors`` entry like an aplay failure.
     ``sound_play``  not installed on the robot: raises ``AudioError`` at construction.
 
 aplay streams (``stream``):
@@ -165,10 +170,15 @@ class AudioPlayer(object):
     poll_s : worker-thread polling step (s) while waiting for the message onset
     stream : ``combined`` | ``separate`` (aplay mode, see the module docstring)
     cache_dir : where combined WAVs are written (default: <tmp>/hearing_pass_audio)
+    remote : ``audio_remote.RemoteAudioServer`` (required for mode ``remote``)
+    latency_s : remote mode: assumed delay from sending a command to the first sample at the
+        laptop's speaker (``audio.remote_latency_s``)
+    ack_timeout_s : remote mode: no acknowledgement within this time -> error
     """
 
     def __init__(self, mode="log", device="default", clock=None, aplay_cmd="aplay", check=True,
-                 spawn=None, sleep=None, poll_s=0.002, stream="combined", cache_dir=None):
+                 spawn=None, sleep=None, poll_s=0.002, stream="combined", cache_dir=None,
+                 remote=None, latency_s=0.0, ack_timeout_s=1.0):
         mode = str(mode)
         if mode not in AUDIO_MODES:
             raise AudioError("audio mode must be one of %s, got %r" % (AUDIO_MODES, mode))
@@ -176,7 +186,12 @@ class AudioPlayer(object):
             raise AudioError("audio mode 'sound_play' is not available: the robot (Jetson Orin "
                              "container) has no sound_play package. Use audio.mode: aplay with "
                              "audio.aplay_device set to the USB speaker (aplay -L), or 'log'.")
+        if mode == "remote" and remote is None:
+            raise AudioError("audio mode 'remote' needs a RemoteAudioServer")
         self.mode = mode
+        self.remote = remote
+        self.latency_s = float(latency_s or 0.0)
+        self.ack_timeout_s = float(ack_timeout_s)
         self.device = str(device) if device else "default"
         self.clock = clock if clock is not None else time.time
         self.aplay_cmd = str(aplay_cmd)
@@ -310,6 +325,8 @@ class AudioPlayer(object):
         st = {"timing": timing, "procs": [], "stop": threading.Event()}
         with self._lock:
             self._cur = st
+        if self.mode == "remote":
+            return self._play_remote(st, entry, t_call, c2m, we, dur)
         if self.mode == "log":
             nom = nominal_times(t_call, c2m, we, dur)
             if nom["message_end"] is None:
@@ -353,6 +370,50 @@ class AudioPlayer(object):
         self._thread.start()
         return self.timing()
 
+    def _play_remote(self, st, entry, t_call, c2m, we, dur):
+        """Remote mode: one play command (chime + message on the laptop); onsets are nominal
+        from the send time + ``latency_s``; the acknowledgement is checked by a watcher."""
+        chime, msg = _get(entry, "chime_file"), _get(entry, "file")
+        for what, path in (("chime", chime), ("message", msg)):
+            if path and not os.path.isfile(str(path)):
+                self._add_error(st, "%s: file not found: %s" % (what, path))
+        if not msg:
+            self._add_error(st, "message: no file given")
+        if st["timing"]["errors"]:
+            self._set(st, finished=True)
+            return self.timing()
+
+        def on_ack(ack, rtt):
+            if ack.get("ok"):
+                self._set(st, remote_ack=True, remote_rtt_s=rtt)
+            else:
+                self._add_error(st, "remote player: %s" % (ack.get("error") or "play failed"))
+
+        cid, err = self.remote.play("stimulus", on_ack=on_ack, chime=chime, message=msg,
+                                    c2m=c2m, label=_get(entry, "id"))
+        if err:
+            self._add_error(st, "remote player: %s" % err)
+            self._set(st, finished=True)
+            return self.timing()
+        t_send = float(self.clock())
+        nom = nominal_times(t_send + self.latency_s, c2m, we, dur)
+        if nom["message_end"] is None:
+            nom["message_end"] = nom["t0"]
+        self._set(st, chime_onset=nom["chime_onset"], message_onset=nom["message_onset"],
+                  t0=nom["t0"], message_end=nom["message_end"], remote_id=cid, remote_ack=False,
+                  remote_latency_s=self.latency_s, finished=True)
+
+        def watch():
+            ack = self.remote.wait_ack(cid, self.ack_timeout_s)
+            if ack is None and not st["stop"].is_set():
+                self._add_error(st, "remote player: no acknowledgement within %.1f s"
+                                % self.ack_timeout_s)
+
+        t = threading.Thread(target=watch, name="audio_ack")
+        t.daemon = True
+        t.start()
+        return self.timing()
+
     def _worker(self, st, msg_file, t_message, word_end_s, duration_s):
         stop = st["stop"]
         while not stop.is_set():
@@ -394,6 +455,15 @@ class AudioPlayer(object):
         ``{"file", "label", "onset", "error"}`` (log mode: onset = call time, no sound)."""
         if self.mode == "log":
             return {"file": path, "label": label, "onset": float(self.clock()), "error": None}
+        if self.mode == "remote":
+            if not path or not os.path.isfile(str(path)):
+                return {"file": path, "label": label, "onset": None,
+                        "error": "file not found: %s" % path}
+            cid, err = self.remote.play("file", path=path, label=label)
+            if err:
+                return {"file": path, "label": label, "onset": None, "error": err}
+            return {"file": path, "label": label, "remote_id": cid, "error": None,
+                    "onset": float(self.clock()) + self.latency_s}
         if not path or not os.path.isfile(str(path)):
             return {"file": path, "label": label, "onset": None,
                     "error": "file not found: %s" % path}
@@ -438,6 +508,8 @@ class AudioPlayer(object):
             procs += [("misc", None, p) for p in self._misc_procs]
         if st is not None:
             st["stop"].set()
+        if self.mode == "remote" and self.remote is not None:
+            self.remote.stop_playback()
         for _, _, proc in procs:
             try:
                 if proc.poll() is None:

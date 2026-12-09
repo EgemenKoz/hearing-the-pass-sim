@@ -373,6 +373,12 @@ def validate(cfg, allow_over_limit: bool = False):
     am = get(cfg, "audio.mode", "log")
     if am not in conv.AUDIO_MODES:
         errors.append("audio.mode must be one of %s, got %r" % (conv.AUDIO_MODES, am))
+    rport = get(cfg, "audio.remote_port", 5577)
+    if not (_is_number(rport) and float(rport) == int(rport) and 1 <= int(rport) <= 65535):
+        errors.append("audio.remote_port must be a TCP port 1..65535, got %r" % (rport,))
+    rlat = get(cfg, "audio.remote_latency_s", 0.0)
+    if not (_is_number(rlat) and 0.0 <= rlat <= 2.0):
+        errors.append("audio.remote_latency_s must be in [0, 2] s, got %r" % (rlat,))
     ps = get(cfg, "robot_pose.source", "odom")
     if ps not in conv.ROBOT_POSE_SOURCES:
         errors.append("robot_pose.source must be one of %s, got %r" % (conv.ROBOT_POSE_SOURCES, ps))

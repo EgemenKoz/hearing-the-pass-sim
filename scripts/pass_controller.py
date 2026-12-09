@@ -23,7 +23,9 @@ Private parameters (defaults in brackets; numbers of the experiment come from th
                         sim_model: /gazebo/model_states model ~person_model
                         none: no person estimate (only with trigger.mode manual)
   ~robot_pose_source  sim_truth | odom [config robot_pose.source]
-  ~audio_mode         log | aplay | sound_play [config audio.mode]
+  ~audio_mode         log | aplay | remote | sound_play [config audio.mode]; remote: TCP server on
+                      audio.remote_port for tools/laptop_audio_player.py (laptop speaker); robot
+                      trials are refused while no player with every file is connected
   ~audio_device       ALSA device for aplay [config audio.aplay_device]
   ~manifest           stimuli manifest [config audio.manifest]
   ~cmd_vel_topic      [/cmd_vel]      ~odom_topic [config robot_pose.odom_topic]
@@ -80,6 +82,7 @@ from std_msgs.msg import Empty, String  # noqa: E402
 
 from hearing_pass import io_formats as iof  # noqa: E402
 from hearing_pass.audio import AudioError, AudioPlayer  # noqa: E402
+from hearing_pass.audio_remote import RemoteAudioServer  # noqa: E402
 from hearing_pass.config import ConfigError, get, load_config, parse_set_args, validate  # noqa: E402
 from hearing_pass.trial_logic import (JoyAbortMonitor, OdomPoseTracker,  # noqa: E402
                                       PassStateMachine, PersonEstimate, PoseHistory,
@@ -172,11 +175,24 @@ class PassControllerNode(object):
                                   1.5 / rate if self.person_source == "topic" else 0.0)
 
         # audio (sound_play / missing aplay -> clear error at start-up, never mid-trial)
-        self.audio = AudioPlayer(self.audio_mode, device=self.audio_device, clock=rospy.get_time)
+        self.remote_audio = None
+        if self.audio_mode == "remote":
+            logf = {"info": rospy.loginfo, "warn": rospy.logwarn, "error": rospy.logerr}
+            self.remote_audio = RemoteAudioServer(
+                REPO, port=int(get(self.cfg, "audio.remote_port", 5577)),
+                log=lambda level, text: logf.get(level, rospy.loginfo)(text))
+            self.audio_device = "laptop:%d" % self.remote_audio.port
+        self.audio = AudioPlayer(self.audio_mode, device=self.audio_device, clock=rospy.get_time,
+                                 remote=self.remote_audio,
+                                 latency_s=float(get(self.cfg, "audio.remote_latency_s", 0.0)))
         self.manifest, self.manifest_hash = self._load_manifest()
         if self.manifest is not None:
             for prob in self.audio.prepare(self.manifest.stimuli):
                 rospy.logwarn("audio: %s", prob)
+        if self.remote_audio is not None:
+            if self.manifest is not None:
+                self.remote_audio.set_manifest(self.manifest)
+            self.remote_audio.start()
 
         self.sm = PassStateMachine(
             self.cfg, audio=self.audio, require_person=(self.person_source != "none"),
@@ -216,6 +232,10 @@ class PassControllerNode(object):
         rospy.Subscriber("/hri/trial_request", String, self.on_request, queue_size=10)
         rospy.Subscriber("/hri/abort", String, self.on_abort, queue_size=10)
         rospy.Subscriber("/hri/manual_trigger", Empty, self.on_manual, queue_size=10)
+        # sync chime / test sound through the controller's player (remote mode: the laptop);
+        # request {"id", "kind": "sync_chime" | "test"} -> /hri/audio_status {"id", "played", ...}
+        self.pub_audio_status = rospy.Publisher("/hri/audio_status", String, queue_size=5)
+        rospy.Subscriber("/hri/audio_request", String, self.on_audio_request, queue_size=5)
         if get(self.cfg, "safety.joystick_abort", True):
             rospy.Subscriber(get(self.cfg, "safety.joystick_topic", "/joy"), Joy, self.on_joy,
                              queue_size=10)
@@ -241,15 +261,15 @@ class PassControllerNode(object):
         try:
             from hearing_pass.stimuli import load_manifest, manifest_path_from_config
         except ImportError as exc:
-            if self.audio_mode == "aplay":
+            if self.audio_mode in ("aplay", "remote"):
                 raise
             rospy.logwarn("stimuli module not available (%s): log-mode fallback timings", exc)
             return None, None
         path = rospy.get_param("~manifest", "") or manifest_path_from_config(self.cfg)
         try:
-            m = load_manifest(path, check_files=(self.audio_mode == "aplay"))
+            m = load_manifest(path, check_files=(self.audio_mode in ("aplay", "remote")))
         except Exception as exc:
-            if self.audio_mode == "aplay":
+            if self.audio_mode in ("aplay", "remote"):
                 raise
             rospy.logwarn("manifest not loaded (%s): log-mode fallback timings", exc)
             return None, None
@@ -412,6 +432,7 @@ class PassControllerNode(object):
                             "before the trial")
         problems += self._placement_problems(now, req)
         problems += self._wall_fix_problems(now, req)
+        problems += self._remote_audio_problems(req)
         events = self.sm.start(now, req, entry, placeholder=placeholder, extra_params=extra,
                                problems=problems)
         if self.sm.running:
@@ -462,6 +483,44 @@ class PassControllerNode(object):
             rel_x = pm[1]
         prob = start_placement_problem(rel_x, self.cfg, self.start_check_tol)
         return [] if prob is None else [prob]
+
+    def _remote_audio_problems(self, req):
+        """Remote audio: refuse a trial with a message while the laptop player is not connected
+        or lacks a file (it would run silent)."""
+        if (self.remote_audio is None or not isinstance(req, dict)
+                or req.get("type") == "catch"):
+            return []
+        return self.remote_audio.problems()
+
+    def on_audio_request(self, msg):
+        """Play the sync chime (or a test sound) on the controller's player and answer on
+        /hri/audio_status (waits for the remote player's acknowledgement, max 3 s)."""
+        try:
+            req = json.loads(msg.data)
+        except ValueError:
+            req = {}
+        rid = req.get("id") if isinstance(req, dict) else None
+        f = None if self.manifest is None else self.manifest.sync_chime_file
+        out = {"id": rid, "kind": req.get("kind") if isinstance(req, dict) else None,
+               "mode": self.audio_mode, "device": self.audio_device, "file": f,
+               "played": False, "t": None, "detail": None}
+        if self.sm.running:
+            out["detail"] = "a trial is running"
+        elif self.audio_mode == "log":
+            out["detail"] = "audio mode log: nothing played"
+        else:
+            res = self.audio.play_file(f, label="sync_chime")
+            out["t"] = res.get("onset")
+            if res.get("error"):
+                out["detail"] = res["error"]
+            elif self.remote_audio is not None:
+                ack = self.remote_audio.wait_ack(res.get("remote_id"), 3.0)
+                out["played"] = bool(ack and ack.get("ok"))
+                out["detail"] = "ok" if out["played"] else (
+                    (ack or {}).get("error") or "no acknowledgement from the laptop player")
+            else:
+                out["played"], out["detail"] = True, "started"
+        self.pub_audio_status.publish(String(data=json.dumps(out, sort_keys=True)))
 
     def _wall_fix_problems(self, now, req):
         """Robot trial on odometry + wall correction: refuse it without a recent wall fix (the
@@ -624,6 +683,8 @@ class PassControllerNode(object):
             self.audio.stop(wait_s=0.2)
         except Exception:
             pass
+        if self.remote_audio is not None:
+            self.remote_audio.close()
         self.close_files()
 
 

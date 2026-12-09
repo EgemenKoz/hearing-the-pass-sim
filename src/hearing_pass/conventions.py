@@ -52,7 +52,7 @@ ABORT_REASONS = ("operator", "joystick", "timeout", "request_invalid", "controll
 
 TRIGGER_MODES = ("auto", "manual")
 SHIFT_START_OPTIONS = ("message_end", "t0", "trigger")  # or a float: s after message_onset
-AUDIO_MODES = ("log", "aplay", "sound_play")
+AUDIO_MODES = ("log", "aplay", "remote", "sound_play")
 ROBOT_POSE_SOURCES = ("sim_truth", "odom")
 PERSON_SOURCES = ("camera", "robot")
 
