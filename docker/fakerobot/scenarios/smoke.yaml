@@ -1,0 +1,7 @@
+# SYNTHETIC fake-robot scenario: 2-walk smoke test. Robot at the measured ~0.55 m/s.
+# SIM-ONLY overrides that make a pass feasible (same idea as scripts/demo_synthetic.sh):
+# trigger.shift_start=trigger, trigger.trigger_gap=2.5 and a slow walker (person_sim.v_h).
+walks: 2
+set: "robot.v_robot=0.55 trigger.shift_start=trigger trigger.trigger_gap=2.5 person_sim.v_h=0.35"
+fake:
+  body: cylinder

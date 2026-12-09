@@ -1,0 +1,9 @@
+# SYNTHETIC. Block 1 at 0.80 m/s, 0.5 m/s walker, wall_fix_timeout_s 4.0 (SIM-ONLY), robot placed
+# 1 deg / 3 cm off its mark, 3 % odometry yaw scale error.
+walks: 10
+set: "robot.v_robot=0.80 trigger.shift_start=trigger trigger.trigger_gap=2.5 robot_pose.wall_fix_timeout_s=4.0 person_sim.v_h=0.5"
+fake:
+  body: cylinder
+  place_dyaw_deg: 1.0
+  place_dy: 0.03
+  odom_yaw_scale: 1.03

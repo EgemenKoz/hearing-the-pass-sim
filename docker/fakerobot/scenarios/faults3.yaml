@@ -1,0 +1,12 @@
+# SYNTHETIC. Person faults at 0.80 m/s (where both pass sides complete in the fake world, see
+# base080w): the person stops / steps into the robot's lane; right wheel stalls during the pass.
+walks: 10
+set: "robot.v_robot=0.80 trigger.shift_start=trigger trigger.trigger_gap=2.5 robot_pose.wall_fix_timeout_s=4.0 person_sim.v_h=0.5"
+fake:
+  body: cylinder
+  faults:
+    - {walk: 1, what: person_stop, x: 2.0}                  # P_L: stops before the trigger
+    - {walk: 3, what: person_stop, x: 3.2}                  # A_R: stops after the trigger
+    - {walk: 5, what: step_in, x: 3.6, speed_factor: 1.0}   # I_L: steps into the lane, keeps walking
+    - {walk: 8, what: step_in, x: 4.4, speed_factor: 0.0}   # I_R: steps into the lane and stops
+    - {walk: 10, what: right_wheel_stall, robot_x: 2.0, dur: 0.5}   # A_R: during the pass

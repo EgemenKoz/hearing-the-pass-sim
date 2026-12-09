@@ -1,0 +1,7 @@
+# SYNTHETIC. Block 1 of schedule 906 (10 walks) with the overrides of the SYNTHETIC demo only, catch
+# walks on both sides), robot at the measured ~0.55 m/s, ideal cylinder person (person.radius).
+# SIM-ONLY overrides that make a pass feasible: shift_start=trigger, trigger_gap=2.5, slow walker.
+walks: 10
+set: "robot.v_robot=0.55 trigger.shift_start=trigger trigger.trigger_gap=2.5 person_sim.v_h=0.35"
+fake:
+  body: cylinder

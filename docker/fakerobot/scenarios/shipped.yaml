@@ -1,0 +1,5 @@
+# SYNTHETIC. The config exactly as shipped (no overrides), person_sim.v_h 1.0 (config default).
+walks: 4
+set: ""
+fake:
+  body: cylinder

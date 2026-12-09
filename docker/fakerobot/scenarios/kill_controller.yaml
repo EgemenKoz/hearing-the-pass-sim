@@ -1,0 +1,8 @@
+# SYNTHETIC. pass_controller is SIGKILLed mid-approach: only the drive watchdog (1 s) stops the robot.
+walks: 1
+set: "robot.v_robot=0.55 trigger.shift_start=trigger trigger.trigger_gap=2.5 robot_pose.wall_fix_timeout_s=4.0 person_sim.v_h=0.35"
+session_args: "--end-margin 5"
+fake:
+  body: cylinder
+  faults:
+    - {walk: 1, what: kill, robot_x: -0.5, pattern: "scripts/pass_controller.py"}

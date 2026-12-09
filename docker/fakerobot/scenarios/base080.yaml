@@ -1,0 +1,9 @@
+# SYNTHETIC. Block 1 at the software cap 0.80 m/s with a 0.5 m/s walker, a robot placed 1 deg /
+# 3 cm off its mark and a 3 % odometry yaw scale error (exercises the wall correction).
+walks: 10
+set: "robot.v_robot=0.80 trigger.shift_start=trigger trigger.trigger_gap=2.5 person_sim.v_h=0.5"
+fake:
+  body: cylinder
+  place_dyaw_deg: 1.0
+  place_dy: 0.03
+  odom_yaw_scale: 1.03

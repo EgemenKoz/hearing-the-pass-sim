@@ -1,0 +1,8 @@
+# SYNTHETIC. The real LiDAR sits 0.15 m ahead of the footprint centre and is yawed 2 deg, but
+# tracking.lidar_x / lidar_yaw are still the shipped placeholders (0, 0).
+walks: 4
+set: "robot.v_robot=0.55 trigger.shift_start=trigger trigger.trigger_gap=2.5 robot_pose.wall_fix_timeout_s=4.0 person_sim.v_h=0.35"
+fake:
+  body: cylinder
+  mount_err_x: 0.15
+  mount_err_yaw_deg: 2.0

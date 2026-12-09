@@ -1,0 +1,5 @@
+# SYNTHETIC. As base055 (block 1 only) with the crude non-cylindrical body (torso ellipse + legs).
+walks: 10
+set: "robot.v_robot=0.55 trigger.shift_start=trigger trigger.trigger_gap=2.5 robot_pose.wall_fix_timeout_s=4.0 person_sim.v_h=0.35"
+fake:
+  body: human

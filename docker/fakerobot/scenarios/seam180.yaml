@@ -1,0 +1,6 @@
+# SYNTHETIC. As base055 but the LiDAR revolution starts / ends behind the robot (seam at 180 deg).
+walks: 3
+set: "robot.v_robot=0.55 trigger.shift_start=trigger trigger.trigger_gap=2.5 person_sim.v_h=0.35"
+fake:
+  body: cylinder
+  seam_az_deg: 180.0

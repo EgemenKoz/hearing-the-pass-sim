@@ -1,0 +1,6 @@
+# SYNTHETIC. 0.55 m/s with a longer shift / return (3.6 s: the same path length as 0.80 m/s x 2.5 s)
+# and the shipped wall_fix_timeout_s (1.0).
+walks: 6
+set: "robot.v_robot=0.55 trigger.shift_start=trigger trigger.trigger_gap=2.5 robot.shift_duration=3.6 robot.return_duration=3.6 person_sim.v_h=0.35"
+fake:
+  body: cylinder

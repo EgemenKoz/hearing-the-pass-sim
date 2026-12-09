@@ -1,0 +1,9 @@
+# SYNTHETIC. Main rehearsal: blocks 1 + 2 of schedule 906 (20 walks: every message x side, catch
+# walks on both sides), robot at the measured ~0.55 m/s, ideal cylinder person (person.radius).
+# SIM-ONLY overrides: shift_start=trigger, trigger_gap=2.5, slow walker, AND
+# robot_pose.wall_fix_timeout_s=4.0 (with the shipped 1.0 s every pass ends in pose_unverified,
+# see scenario base055).
+walks: 20
+set: "robot.v_robot=0.55 trigger.shift_start=trigger trigger.trigger_gap=2.5 robot_pose.wall_fix_timeout_s=4.0 person_sim.v_h=0.35"
+fake:
+  body: cylinder

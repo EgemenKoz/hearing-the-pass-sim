@@ -1,0 +1,7 @@
+# SYNTHETIC. The LiDAR driver stamps the cloud with a clock 5 s BEHIND the host (rslidar
+# use_lidar_clock true / unsynchronised sensor clock).
+walks: 2
+set: "robot.v_robot=0.55 trigger.shift_start=trigger trigger.trigger_gap=2.5 person_sim.v_h=0.35"
+fake:
+  body: cylinder
+  cloud_stamp_offset_s: -5.0

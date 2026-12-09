@@ -1,0 +1,15 @@
+# SYNTHETIC. Block 1 with one fault per walk (see fake_robot.py): what does the safety layer do?
+walks: 10
+set: "robot.v_robot=0.55 trigger.shift_start=trigger trigger.trigger_gap=2.5 robot_pose.wall_fix_timeout_s=4.0 person_sim.v_h=0.35"
+drive_args: "--abort-walk 10 --abort-after 9"
+fake:
+  body: cylinder
+  faults:
+    - {walk: 1, what: person_stop, x: 2.7}                 # P_L: person stops after the trigger
+    - {walk: 2, what: step_in, x: 2.8, speed_factor: 0.5}  # I_L: steps into the robot's lane
+    - {walk: 3, what: cloud_stop, robot_x: -0.5, dur: 99}  # A_R: point cloud stops arriving
+    - {walk: 5, what: odom_stop, robot_x: -0.5, dur: 99}   # I_L: /odom stops arriving
+    - {walk: 7, what: joy_l1, robot_x: -0.5, dur: 3.0}     # A_R: operator holds L1
+    - {walk: 8, what: right_wheel_stall, robot_x: -0.5, dur: 1.0}   # I_R: right wheel stops 1 s
+    - {walk: 9, what: person_vanish, robot_x: -0.5, dur: 99}        # P_L: person not seen any more
+                                                           # walk 10 (A_R): operator key "a"

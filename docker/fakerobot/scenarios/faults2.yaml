@@ -1,0 +1,10 @@
+# SYNTHETIC. More faults: person stops BEFORE the trigger; short cloud / odom gaps (0.5 s).
+walks: 5
+set: "robot.v_robot=0.55 trigger.shift_start=trigger trigger.trigger_gap=2.5 robot_pose.wall_fix_timeout_s=4.0 person_sim.v_h=0.35"
+fake:
+  body: cylinder
+  faults:
+    - {walk: 1, what: person_stop, x: 1.6}                 # P_L: stops before the trigger
+    - {walk: 2, what: cloud_stop, robot_x: -0.5, dur: 0.5} # I_L: 0.5 s without clouds
+    - {walk: 3, what: odom_stop, robot_x: -0.5, dur: 0.5}  # A_R: 0.5 s without odom
+    - {walk: 5, what: step_in, x: 3.6, speed_factor: 1.0}  # I_L: steps in while the robot is alongside

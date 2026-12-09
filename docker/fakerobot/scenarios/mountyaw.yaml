@@ -1,0 +1,6 @@
+# SYNTHETIC. The real LiDAR is yawed 2 deg; tracking.lidar_yaw is still the placeholder 0.
+walks: 5
+set: "robot.v_robot=0.80 trigger.shift_start=trigger trigger.trigger_gap=2.5 robot_pose.wall_fix_timeout_s=4.0 person_sim.v_h=0.5"
+fake:
+  body: cylinder
+  mount_err_yaw_deg: 2.0

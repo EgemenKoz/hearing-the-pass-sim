@@ -1,0 +1,7 @@
+# SYNTHETIC. E1 stands beyond the goal (x 6.3, y +0.45), a tripod at x 7.3, closed corridor ends.
+walks: 4
+set: "robot.v_robot=0.55 trigger.shift_start=trigger trigger.trigger_gap=2.5 robot_pose.wall_fix_timeout_s=4.0 person_sim.v_h=0.35"
+fake:
+  body: cylinder
+  end_walls: true
+  extras: [[6.3, 0.45, 0.22, 0.0, 1.7], [7.3, 0.0, 0.04, 0.0, 1.4]]

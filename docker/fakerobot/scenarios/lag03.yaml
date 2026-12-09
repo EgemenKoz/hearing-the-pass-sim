@@ -1,0 +1,7 @@
+# SYNTHETIC. Drive response 0.3 s delay + 0.05 s lag (config assumes 0.2 s) at 0.80 m/s.
+walks: 5
+set: "robot.v_robot=0.80 trigger.shift_start=trigger trigger.trigger_gap=2.5 robot_pose.wall_fix_timeout_s=4.0 person_sim.v_h=0.5"
+fake:
+  body: cylinder
+  lag_s: 0.3
+  tau_s: 0.05

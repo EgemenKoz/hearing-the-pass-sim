@@ -1,0 +1,7 @@
+# SYNTHETIC. lidar_person_tracker is SIGKILLed mid-approach (launch: required=false, no respawn).
+walks: 2
+set: "robot.v_robot=0.55 trigger.shift_start=trigger trigger.trigger_gap=2.5 robot_pose.wall_fix_timeout_s=4.0 person_sim.v_h=0.35"
+fake:
+  body: cylinder
+  faults:
+    - {walk: 1, what: kill, robot_x: -0.5, pattern: "scripts/lidar_person_tracker.py"}
