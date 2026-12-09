@@ -247,13 +247,51 @@ def test_wall_margin_stop_turns_parallel_to_the_walls(cfg):
     assert cmd.v < 0.8 and cmd.w < 0.0                  # braking AND turning back to yaw 0
     cmd, _ = sm.step(0.15, (1.04, y, 0.25), cmd.v, PersonEstimate(4.0, -0.3, 0.15))
     assert cmd.w < 0.0
-    # other safety stops still brake straight
+    # every other safety stop also turns the heading back while braking (bench test 2026-12-09)
     sm = PassStateMachine(cfg)
     sm.start(0.0, ttl.request(side="L"), ttl.entry_for("I_L"))
     sm.step(0.05, (-2.0, 0.0, 0.0), 0.0, PersonEstimate(1.2, 0.0, 0.05))
     sm.v_cmd = 0.8
     cmd, ev = sm.step(0.10, (1.0, 0.0, 0.2), 0.8, PersonEstimate(1.6, 0.0, 0.10))
-    assert _first(ev, "safety_stop")["reason"] == "protected_zone" and cmd.w == 0.0
+    assert _first(ev, "safety_stop")["reason"] == "protected_zone"
+    assert cmd.v < 0.8 and cmd.w < 0.0
+
+
+class _StaleAfterShift(object):
+    """Walker whose estimate freezes (old stamp) ``after`` s after shift_start: the LiDAR
+    loses the person while the robot is angled towards a wall in the middle of the shift."""
+
+    def __init__(self, side, after):
+        self.walker = ttl.Walker(0.3, side, aside=0.35)
+        self.after, self.t_shift, self.last = after, None, None
+
+    def __call__(self, t, events):
+        for e in events:
+            if e["event"] == "shift_start":
+                self.t_shift = e["t"]
+        p = self.walker(t, events)
+        if self.t_shift is not None and t > self.t_shift + self.after and self.last is not None:
+            return self.last
+        self.last = p
+        return p
+
+
+@pytest.mark.parametrize("side", ["R", "L"])
+@pytest.mark.parametrize("after", [0.8, 1.2, 1.6])
+def test_stop_during_the_shift_keeps_off_the_wall(cfg, side, after):
+    """Bench test 2026-12-09 (tools/robot_bench.py, scenario lidar_lost): a person_stale
+    stop in the middle of the lateral shift braked with w = 0 and slid to 0.011 m from the wall."""
+    from hearing_pass.geometry import rect_circle_distance  # noqa: F401  (same footprint model)
+    over = {"trigger.shift_start": "trigger", "trigger.trigger_gap": 2.5}
+    sm, events, _, _, states = ttl.simulate(cfg, over, side=side,
+                                            person=_StaleAfterShift(side, after), lag=0.2)
+    assert _first(events, "safety_stop")["reason"] == "person_stale"
+    half = float(cfg.get_path("corridor.width")) / 2
+    L, W = float(cfg.get_path("robot.length")), float(cfg.get_path("robot.width"))
+    gap = min(half - max(abs(y + sx * L * math.sin(yaw) + sy * W * math.cos(yaw))
+                         for sx in (-0.5, 0.5) for sy in (-0.5, 0.5))
+              for _, _, y, yaw, _ in states)
+    assert gap >= float(cfg.get_path("robot.wall_margin_min")), gap   # was 0.028 m at after=1.6
 
 
 # ------------------------------------------------------------------ walk over / stopped person

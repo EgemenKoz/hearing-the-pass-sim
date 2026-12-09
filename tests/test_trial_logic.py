@@ -238,7 +238,15 @@ def test_person_steps_into_robot_path_safety_stop(cfg, side):
         assert b <= a + 1e-12
         assert a - b <= dec * DT + 1e-9
     assert after[-1] == 0.0
-    assert all(c.w == 0.0 for t, c in cmds if t >= t_ss - 1e-9)
+    # while braking the heading is only turned back parallel to the walls (w opposes yaw), never
+    # further towards a wall; at rest w = 0 (bench test 2026-12-09, test_final_fix)
+    yaw_at = {round(t, 6): yaw for t, _, _, yaw, _ in states}
+    for t, c in cmds:
+        if t >= t_ss - 1e-9:
+            yaw = yaw_at.get(round(t - DT, 6), 0.0)
+            assert c.w * yaw <= 1e-12, (t, c.w, yaw)
+            if c.v == 0.0:
+                assert c.w == 0.0
     # stimulus stopped: no audio marks after the safety stop
     for e in events:
         if e["event"] in ("message_onset", "t0", "message_end"):

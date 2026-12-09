@@ -40,9 +40,10 @@ States::
   (``person_stale``) or missing (``person_lost``), robot-wall clearance below
   ``wall_stop_fraction * robot.wall_margin_min`` (``wall_margin``), no robot pose
   (``pose_lost``), no LiDAR wall fix for ``wall_fix_timeout_s`` while the odometry pose relies on
-  it (``pose_unverified``). Emergency deceleration ``robot.dec_emergency`` to zero, w = 0 (for
-  ``wall_margin``: the heading is turned back parallel to the walls while braking, which pulls
-  the leading corner away from the wall).
+  it (``pose_unverified``). Emergency deceleration ``robot.dec_emergency`` to zero; while the
+  robot still moves and its pose is known, the heading is turned back parallel to the walls
+  (for every stop reason and for ABORT: a stop in the middle of the lateral shift would
+  otherwise carry the leading corner into the wall; bench test 2026-12-09: 0.011 m left).
 - ABORT: ``abort(now, reason)`` (operator, joystick, timeout from the runner, ...) or the trial
   timeout. Same braking (normal ``dec_v`` and outcome ``timeout`` for a timeout).
 - After ``trial_end`` the machine returns zero commands with ``publish=True`` for
@@ -1364,11 +1365,11 @@ class PassStateMachine(object):
                 self.profile.dec_emergency if self.profile else 1.0)
             v = self.profile.step(self.v_cmd, 0.0, dt, dec) if self.profile else 0.0
             w = 0.0
-            if (s == SAFETY_STOP and self.safety_reason == "wall_margin" and self._pose is not None
-                    and v > 0.0):
-                # too close to a wall: while braking, turn the heading back parallel to the walls
-                # (for |yaw| < atan(L / W) this always pulls the outermost corner away from the
-                # wall); braking straight on would carry the leading corner into the wall
+            if self._pose is not None and v > 0.0:
+                # while braking (any stop reason, and ABORT), turn the heading back parallel to the
+                # walls: a stop during the lateral shift leaves the robot angled towards a wall and
+                # braking straight on would carry the leading corner into it (for |yaw| < atan(L/W)
+                # straightening always pulls the outermost corner away from the wall)
                 w = max(-self.max_w, min(self.max_w, -self.k_heading * wrap_angle(self._pose[2])))
             self.v_cmd, self.w_cmd = v, w
             if self.plan is not None and self._pose is not None:
