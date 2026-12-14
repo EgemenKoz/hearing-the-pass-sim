@@ -1,0 +1,10 @@
+# participant data and large files stay out of this public repo
+data/
+results/
+models/
+*.MOV
+*.mov
+*.mp4
+*.pt
+figures/pose_example_*.jpg
+__pycache__/
