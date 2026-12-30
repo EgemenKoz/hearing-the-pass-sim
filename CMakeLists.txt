@@ -21,6 +21,7 @@ catkin_install_python(PROGRAMS
   scripts/run_session.py
   scripts/operator_console.py
   scripts/measure_robot_speed.py
+  scripts/check_session_log.py
   scripts/make_schedule.py
   scripts/stimuli_check.py
   scripts/feasibility_sweep.py

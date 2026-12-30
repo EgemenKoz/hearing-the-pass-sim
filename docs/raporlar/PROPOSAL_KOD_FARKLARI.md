@@ -1,7 +1,7 @@
 # Öneri ↔ Protokol v8 ↔ Kod: farklar (karar listesi)
 
 Tarih: 2026-12-09 · Dal: `feat/real-robot-experiment` (commit `4f94f1e`) · Kaynaklar:
-`docs/Hearing_the_Pass_Proposal_2026_10_21.pdf` (Öneri), `docs/EXPERIMENT_PROTOCOL.md` v8 (Protokol),
+21.10.2026 tarihli proje önerisi (Öneri; kişisel bilgi içerdiği için repoda değil), `docs/EXPERIMENT_PROTOCOL.md` v8 (Protokol),
 kod (dosya:satır). Bu belge veri içermez. Aşağıdaki hız/süre sayıları ya basit aritmetik ya da
 Protokol §3.4–3.5'teki **MODEL TAHMİNİ** taramalardır; çalışma verisi değildir. "Kod" sütunundaki
 her ifade kod okunarak veya ROS'suz bir Python parçacığı çalıştırılarak doğrulandı.

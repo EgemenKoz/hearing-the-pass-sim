@@ -1,0 +1,11 @@
+# pose / trajectories / analysis
+ultralytics>=8.3
+opencv-python
+numpy
+pandas
+scipy
+matplotlib
+gdown
+# audio condition classification (separate env recommended, see README)
+openai-whisper
+torch

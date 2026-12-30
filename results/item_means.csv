@@ -1,0 +1,19 @@
+item,condition,mean,n_participants
+The message was clear and easy to understand,P,5.50,6
+The message was clear and easy to understand,I,6.00,6
+The message was clear and easy to understand,A,5.33,6
+The robot moved as I expected from the message,P,5.67,6
+The robot moved as I expected from the message,I,5.67,6
+The robot moved as I expected from the message,A,5.83,6
+The robot's behaviour was reasonable,P,5.67,6
+The robot's behaviour was reasonable,I,5.83,6
+The robot's behaviour was reasonable,A,5.83,6
+This message fitted this setting,P,6.00,6
+This message fitted this setting,I,5.83,6
+This message fitted this setting,A,5.83,6
+The message was polite,P,5.50,6
+The message was polite,I,5.83,6
+The message was polite,A,5.83,6
+I felt comfortable when I heard this message,P,5.17,6
+I felt comfortable when I heard this message,I,6.17,6
+I felt comfortable when I heard this message,A,5.67,6

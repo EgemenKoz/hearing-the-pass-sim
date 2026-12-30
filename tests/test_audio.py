@@ -114,14 +114,18 @@ def test_aplay_missing_executable_raises_at_construction():
 
 
 def test_aplay_plays_chime_then_message_non_blocking(wavs):
-    spawn = FakeSpawn()
+    # long fake playback and message delay: a blocking call would take at least one of them,
+    # and a busy machine does not come near either
+    wavs = dict(wavs, chime_to_message_s=0.5)
+    spawn = FakeSpawn(run_s=1.0)
     p = AudioPlayer("aplay", device="plughw:CARD=Device,DEV=0", clock=time.monotonic,
                     spawn=spawn)
     t_call = time.monotonic()
     tm = p.play_stimulus(wavs)
-    assert time.monotonic() - t_call < 0.04          # returned before the message started
+    assert time.monotonic() - t_call < min(wavs["chime_to_message_s"], spawn.run_s)
     assert tm["chime_onset"] is not None and tm["message_onset"] is None
-    tm = wait_finished(p)
+    assert len(spawn.procs) == 1 and spawn.procs[0].poll() is None   # chime still playing
+    tm = wait_finished(p, timeout=10.0)
     assert tm["errors"] == []
     assert len(spawn.procs) == 2
     chime_cmd, msg_cmd = spawn.procs[0].cmd, spawn.procs[1].cmd

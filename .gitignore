@@ -6,4 +6,9 @@ data/
 data_from_robot/
 video/
 audio/
-results/
+results/*
+# the scripts that rebuild the pilot results are committed, their output is not
+!results/*.py
+!results/README.md
+!results/requirements.txt
+!results/item_means.csv
